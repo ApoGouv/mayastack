@@ -69,6 +69,19 @@ async function exportFile(page: Page, format: 'svg' | 'png') {
 /** Width and height from a PNG's IHDR header */
 const pngSize = (png: Buffer) => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
 
+/**
+ * Lowers a colour's alpha with its colour picker, as a user does: 0.05 per arrow key, then closes
+ * the picker. Only opaque pairs are restored from storage (UI-15), so a translucent colour is set
+ * this way, for the visit. Callers check the exact colour it gives before relying on it.
+ */
+async function lowerAlphaWithPicker(page: Page, label: 'Background color:' | 'Glyph color:', steps: number) {
+  await page.getByRole('button', { name: label }).click();
+  const alpha = page.getByRole('slider', { name: 'Alpha' });
+  for (let i = 0; i < steps; i++) await alpha.press('ArrowLeft');
+  await page.keyboard.press('Escape');
+  await expect(alpha).toHaveCount(0);
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
 });
@@ -1553,17 +1566,43 @@ test.describe('browser storage', () => {
       background: svg.querySelector('rect')!.getAttribute('fill'),
     }));
 
-  test('starts from valid saved colours, alpha included, and ignores invalid ones', async ({ page }) => {
+  test('starts from a valid, opaque saved pair, and exports it', async ({ page }) => {
     await page.addInitScript(() => {
+      localStorage.setItem('mayastack:backgroundColor', '{"r":10,"g":20,"b":30,"a":1}');
+      localStorage.setItem('mayastack:glyphColor', '{"r":200,"g":100,"b":0,"a":1}');
+    });
+    await page.reload();
+
+    // The initial 0 is shown: its numeral has both saved colours
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(200, 100, 0)', background: 'rgba(10, 20, 30, 1)' });
+    const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
+    expect(exported).toContain('style="color: rgb(200, 100, 0);"');
+    expect(exported).toContain('fill="rgba(10, 20, 30, 1)"');
+    expect(await page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]))
+      .toEqual(['{"r":10,"g":20,"b":30,"a":1}', '{"r":200,"g":100,"b":0,"a":1}']);
+  });
+
+  test('replaces a translucent or invalid saved pair with Limestone as a whole, removes it, and exports Limestone', async ({ page }) => {
+    // A translucent background and an invalid glyph colour: neither is kept, nor mixed with a default
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('seeded')) return;
+      sessionStorage.setItem('seeded', 'true');
       localStorage.setItem('mayastack:backgroundColor', '{"r":10,"g":20,"b":30,"a":0.5}');
       localStorage.setItem('mayastack:glyphColor', '{"r":300,"g":0,"b":0,"a":1}');
     });
     await page.reload();
 
-    // The initial 0 is shown: its numeral has the saved background and the default glyph colour
-    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(0, 0, 0)', background: 'rgba(10, 20, 30, 0.5)' });
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' });
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
-    expect(exported).toContain('fill="rgba(10, 20, 30, 0.5)"');
+    expect(exported).toContain('style="color: rgb(20, 23, 29);"');
+    expect(exported).toContain('fill="rgba(250, 248, 245, 1)"');
+    // Both saved entries are removed, so the next load starts from nothing saved
+    const saved = () =>
+      page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
+    expect(await saved()).toEqual([null, null]);
+    await page.reload();
+    expect(await saved()).toEqual([null, null]);
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(0, 0, 0)', background: 'rgba(255, 255, 255, 1)' });
   });
 
   test('saves colours chosen with the picker once they settle, or at once when the page is left', async ({ page }) => {
@@ -1576,32 +1615,35 @@ test.describe('browser storage', () => {
     const saved = () =>
       page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
 
-    // The background colour: saved 300 ms after the last change
+    // The background colour: saved 300 ms after the last change, with the glyph colour, as a pair
     await page.getByRole('button', { name: 'Background color:' }).click();
     await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
     await page.clock.runFor(299);
     expect(await saved()).toEqual([null, null]);
     await page.clock.runFor(1);
-    const [background] = await saved();
-    expect(JSON.parse(background!)).toMatchObject({ a: 0.95 });
+    const [background, glyph] = await saved();
+    expect(JSON.parse(background!)).toMatchObject({ a: 1 });
+    expect(JSON.parse(background!)).not.toEqual({ r: 255, g: 255, b: 255, a: 1 });
+    expect(JSON.parse(glyph!)).toEqual({ r: 0, g: 0, b: 0, a: 1 });
     await page.keyboard.press('Escape');
 
-    // The glyph colour: left waiting, then saved by the reload
+    // The glyph colour (brighter): left waiting, then saved with the background by the reload
     await page.getByRole('button', { name: 'Glyph color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
-    expect((await saved())[1]).toBeNull();
+    await page.getByRole('slider', { name: 'Color' }).press('ArrowUp');
+    expect(await saved()).toEqual([background, glyph]);
     const chosen = await renderedColours(page);
     expect(chosen.glyph).not.toBe('rgb(0, 0, 0)');
 
     await page.reload();
-    expect(JSON.parse((await saved())[1]!)).toMatchObject({ a: 0.95 });
+    const [restoredBackground, restoredGlyph] = await saved();
+    expect(restoredBackground).toBe(background);
+    expect(JSON.parse(restoredGlyph!)).toMatchObject({ a: 1 });
+    expect(restoredGlyph).not.toBe(glyph);
     expect(await renderedColours(page)).toEqual(chosen);
-    // The export uses the restored colours, alpha included
+    // The export uses the restored colours
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
     expect(exported).toContain(`fill="${chosen.background}"`);
-    expect(exported).toMatch(/style="color: rgba\(\d+, \d+, \d+, 0\.95\);?"/);
+    expect(exported).toContain(`style="color: ${chosen.glyph};"`);
   });
 });
 
@@ -1923,13 +1965,19 @@ test.describe('screen-only tier guides', () => {
     ['transparent, over the dark canvas', { r: 0, g: 0, b: 0, a: 0 }, 'dark'],
   ] as const) {
     test(`adapt their colours to a ${name} background: hairlines at 3:1, subtle cards`, async ({ page }) => {
+      // Saved as an opaque pair; only opaque pairs are restored, so a transparent background is
+      // then set with the picker, for the visit
       await openWith(page, {
         ...BOTH_ON,
         'mayastack:theme': theme,
-        'mayastack:backgroundColor': JSON.stringify(background),
-        'mayastack:glyphColor': '{"r":212,"g":175,"b":55,"a":0.8}',
+        'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+        'mayastack:glyphColor': '{"r":212,"g":175,"b":55,"a":1}',
       });
       await showNumber(page, FIVE_TIERS);
+      const svg = viewerGroup(page).locator('svg.mep-svg');
+      if (background.a === 0) await lowerAlphaWithPicker(page, 'Background color:', 20);
+      await expect(svg.locator('rect').first()).toHaveAttribute('fill', `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`);
+      await page.mouse.move(0, 0); // no card hovered
       const colours = (locator: ReturnType<typeof bands>) =>
         locator.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
       const lineColours = await colours(hairlines(page));
@@ -1946,10 +1994,13 @@ test.describe('screen-only tier guides', () => {
       expect(contrast(card, shown)).toBeGreaterThanOrEqual(1.24);
       expect(contrast(card, shown)).toBeLessThan(1.27);
 
-      // The glyph colour plays no part
-      await page.evaluate(() => localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}'));
-      await page.reload();
-      await showNumber(page, FIVE_TIERS);
+      // The glyph colour plays no part: changed with its picker (darker), for the visit
+      await expect(svg).toHaveAttribute('style', /color: rgb\(212, 175, 55\)/);
+      await page.getByRole('button', { name: 'Glyph color:' }).click();
+      await page.getByRole('slider', { name: 'Color' }).press('ArrowDown');
+      await page.keyboard.press('Escape');
+      await expect(svg).not.toHaveAttribute('style', /color: rgb\(212, 175, 55\)/);
+      await page.mouse.move(0, 0);
       expect(await colours(hairlines(page))).toEqual(lineColours);
       expect(await colours(bands(page))).toEqual(cardColours);
     });
@@ -2004,7 +2055,9 @@ test.describe('screen-only tier guides', () => {
     await openWith(page, {
       ...BOTH_ON,
       'mayastack:showGrid': 'true',
+      // A complete pair: the default glyph colour, as before pairs were saved together
       'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+      'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
     });
     const viewer = await showNumber(page, FIVE_TIERS);
     await page.mouse.move(0, 0); // no card hovered
@@ -2138,11 +2191,18 @@ test.describe('screen-only tier guides', () => {
     test(`leave glyphs with an alpha of ${alpha} drawn over the cards, unchanged`, async ({ page }) => {
       const glyph = { r: 180, g: 40, b: 20 };
       const background = { r: 240, g: 230, b: 200 };
+      // Saved as an opaque pair; only opaque pairs are restored, so a translucent glyph colour is
+      // then set with the picker, for the visit (alpha 0.5: 10 steps of 0.05)
       await openWith(page, {
-        'mayastack:glyphColor': JSON.stringify({ ...glyph, a: alpha }),
+        'mayastack:glyphColor': JSON.stringify({ ...glyph, a: 1 }),
         'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
       });
       const viewer = await showNumber(page, FIVE_TIERS);
+      if (alpha < 1) await lowerAlphaWithPicker(page, 'Glyph color:', Math.round((1 - alpha) / 0.05));
+      await expect(viewer.locator('svg.mep-svg')).toHaveAttribute(
+        'style',
+        `color: ${alpha === 1 ? `rgb(${glyph.r}, ${glyph.g}, ${glyph.b})` : `rgba(${glyph.r}, ${glyph.g}, ${glyph.b}, ${alpha})`};`
+      );
       await page.mouse.move(0, 0); // no card hovered
 
       /** The colour of each point, from a screenshot of the numeral, measured where it is now */
@@ -2525,14 +2585,25 @@ test.describe('screen-only tier guides', () => {
 
         for (const theme of themes) {
           test(`paints the background once across the padding and the SVG, with no seam, at 150% zoom, guides off and on (${theme})`, async ({ page }) => {
+            // Four pixel-by-pixel samplings at up to 200% display scaling, and a colour set with
+            // the picker: near the default 30 s when tests run in parallel
+            test.slow();
             for (const [name, background] of [['translucent', TRANSLUCENT], ['opaque white', { r: 255, g: 255, b: 255, a: 1 }]] as const) {
+              // Saved as an opaque pair; only opaque pairs are restored, so the translucent
+              // background is then set with the picker, for the visit
               await openWith(page, {
                 'mayastack:theme': theme,
-                'mayastack:backgroundColor': JSON.stringify(background),
+                'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+                'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
                 'mayastack:showPlaceTierGuides': 'false',
                 'mayastack:showTierHairlines': 'false',
               });
               const viewer = await showNumber(page, FOUR_TIERS);
+              if (background.a < 1) await lowerAlphaWithPicker(page, 'Background color:', Math.round((1 - background.a) / 0.05));
+              await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute(
+                'fill',
+                `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`
+              );
               for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Zoom in' }).click(); // 125%, 150%
               await expect(zoomLevel(page)).toHaveText('150%');
               await viewer.scrollIntoViewIfNeeded();
@@ -2560,8 +2631,15 @@ test.describe('screen-only tier guides', () => {
     }
 
     test('exports neither the paper nor its padding, with the SVG’s own translucent background and size unchanged', async ({ page }) => {
-      await openWith(page, { 'mayastack:backgroundColor': JSON.stringify(TRANSLUCENT) });
-      await showNumber(page, FOUR_TIERS);
+      // Saved as an opaque pair; only opaque pairs are restored, so the translucent background is
+      // then set with the picker, for the visit (alpha 0.35: 13 steps of 0.05)
+      await openWith(page, {
+        'mayastack:backgroundColor': JSON.stringify({ ...TRANSLUCENT, a: 1 }),
+        'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
+      });
+      const viewer = await showNumber(page, FOUR_TIERS);
+      await lowerAlphaWithPicker(page, 'Background color:', 13);
+      await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(20, 40, 90, 0.35)');
       const svgBefore = await exportFile(page, 'svg');
       const pngBefore = await exportFile(page, 'png');
       await page.getByRole('button', { name: '📦 Export' }).click(); // close the menu
@@ -4068,7 +4146,9 @@ test.describe('annotation label contrast', () => {
           ({ theme, paper }) => {
             localStorage.setItem('mayastack:theme', theme);
             localStorage.setItem('mayastack:showTierAnnotations', 'true');
+            // A complete, opaque pair: the labels take their colours from the paper alone
             localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ ...paper, a: 1 }));
+            localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
           },
           { theme, paper }
         );
@@ -4146,7 +4226,9 @@ test.describe('annotation label contrast', () => {
       await page.evaluate((theme) => {
         localStorage.setItem('mayastack:theme', theme);
         localStorage.setItem('mayastack:showTierAnnotations', 'true');
+        // No saved colours: the default paper
         localStorage.removeItem('mayastack:backgroundColor');
+        localStorage.removeItem('mayastack:glyphColor');
       }, theme);
       await page.reload();
       await showNumber(page, FIVE_TIERS);

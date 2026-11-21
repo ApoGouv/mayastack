@@ -17,10 +17,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const renderHomeView = () => {
+/** Hands the display settings, as components get them, to a test on every render */
+function SettingsCapture({ onSettings }: { onSettings: (settings: DisplaySettingsContextType) => void }) {
+  onSettings(useDisplaySettings());
+  return null;
+}
+
+/**
+ * Renders the home view; with `onSettings`, also hands the test the display settings, e.g. to
+ * set a translucent colour for the visit (only opaque colour pairs are restored from storage)
+ */
+const renderHomeView = (onSettings?: (settings: DisplaySettingsContextType) => void) => {
   const { container } = render(
     <DisplaySettingsProvider>
       <HomeView />
+      {onSettings && <SettingsCapture onSettings={onSettings} />}
     </DisplaySettingsProvider>
   );
   const input = screen.getByLabelText('Decimal integer') as HTMLInputElement;
@@ -1033,8 +1044,12 @@ describe('HomeView quick steps and Random', () => {
 });
 
 describe('HomeView tier guides', () => {
-  // Switching a setting saves it, and later tests start from the defaults
-  afterEach(() => localStorage.clear());
+  // Switching a setting saves it, and later tests start from the defaults. Unmounting first:
+  // it saves any colours still waiting, which are then cleared too
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
   const bandsSwitch = () => screen.getByRole('switch', { name: 'Show Place Tier Guides:' });
   const hairlinesSwitch = () => screen.getByRole('switch', { name: 'Show Dividing Hairlines:' });
@@ -1221,8 +1236,9 @@ describe('HomeView tier guides', () => {
   it('paints the chosen background once, on the viewer’s paper, with the guides on or off, and exports the SVG unchanged (UI-13)', () => {
     // A translucent background: painted once, by the paper alone
     const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-    const { enter, numeralSvg } = renderHomeView();
+    let settings!: DisplaySettingsContextType;
+    const { enter, numeralSvg } = renderHomeView((s) => (settings = s));
+    act(() => settings.setBackgroundColor(background));
     enter('8000');
     const image = screen.getByRole('img', { name: /^Mayan numeral for 8000/ });
     const paper = image.parentElement!;
@@ -1262,11 +1278,16 @@ describe('HomeView tier guides', () => {
       card: bands()[0].style.backgroundColor,
     });
 
-    for (const glyph of ['{"r":0,"g":0,"b":0,"a":1}', '{"r":230,"g":180,"b":40,"a":0.4}']) {
+    for (const glyph of [{ r: 0, g: 0, b: 0, a: 1 }, { r: 230, g: 180, b: 40, a: 1 }, { r: 230, g: 180, b: 40, a: 0.4 }]) {
+      // Saved as an opaque pair; a translucent glyph colour is then set for the visit, as only
+      // opaque pairs are restored
       localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-      localStorage.setItem('mayastack:glyphColor', glyph);
-      const { enter } = renderHomeView();
+      localStorage.setItem('mayastack:glyphColor', JSON.stringify({ ...glyph, a: 1 }));
+      let settings!: DisplaySettingsContextType;
+      const { enter } = renderHomeView((s) => (settings = s));
+      if (glyph.a < 1) act(() => settings.setGlyphColor(glyph));
       enter('400');
+      expect(settings.glyphColor).toEqual(glyph);
       expect(colours()).toEqual({ line: rgbaToCss(expected.hairline), card: rgbaToCss(expected.card) });
       // Changed deliberately in UI-13: the paper paints the background, not the cards' layer
       expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(20, 40, 90, 1)');
@@ -1276,6 +1297,7 @@ describe('HomeView tier guides', () => {
 
     // A light background: dark inks
     localStorage.setItem('mayastack:backgroundColor', '{"r":255,"g":255,"b":255,"a":1}');
+    localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
     const { enter } = renderHomeView();
     enter('400');
     const light = getGuideColors({ r: 255, g: 255, b: 255, a: 1 }, VIEWER_BACKDROP.light);
@@ -1635,7 +1657,17 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   const shown = (background: { r: number; g: number; b: number; a: number }, theme: 'light' | 'dark') =>
     rgbaToCss({ ...getGuideColors(background, VIEWER_BACKDROP[theme]).background, a: 1 });
 
-  afterEach(() => localStorage.clear());
+  // Unmounting first: it saves any colours still waiting, which are then cleared too
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
+
+  /** Saves a paper colour as a complete, opaque pair, with the default black glyph colour */
+  const saveOpaquePair = (paper: { r: number; g: number; b: number }) => {
+    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ ...paper, a: 1 }));
+    localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
+  };
 
   it('gives both gutters the default white paper’s colour, as the paper has it', () => {
     fakeSystemScheme();
@@ -1651,7 +1683,7 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
 
   it('gives both gutters a custom opaque paper colour exactly as the paper has it', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 20, g: 40, b: 90, a: 1 }));
+    saveOpaquePair({ r: 20, g: 40, b: 90 });
     const v = renderAnnotated();
     expect(v.paper().style.backgroundColor).toBe('rgba(20, 40, 90, 1)');
     expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual(['rgba(20, 40, 90, 1)', 'rgba(20, 40, 90, 1)']);
@@ -1660,8 +1692,8 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   it('gives both gutters a translucent paper’s colour as shown over the canvas, opaque, not the colour as set', () => {
     fakeSystemScheme();
     const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
     const v = renderAnnotated();
+    act(() => v.settings().setBackgroundColor(background));
     const expected = shown(background, 'light');
     // The paper keeps the translucent colour, painted over the canvas; the gutters, the result
     expect(v.paper().style.backgroundColor).toBe(rgbaToCss(background));
@@ -1696,9 +1728,10 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   it('keeps the gutters’ colour through zooming, and leaves the export unchanged', () => {
     fakeSystemScheme();
     const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
     const v = renderAnnotated();
+    act(() => v.settings().setBackgroundColor(background));
     const svg = () => v.viewer().querySelector<SVGSVGElement>('svg.mep-svg')!;
+    expect(svg().firstElementChild!.getAttribute('fill')).toBe(rgbaToCss(background));
     const exported = exportedMarkup(svg());
     const expected = shown(background, 'light');
     for (const button of ['Zoom in', 'Zoom out', 'Zoom out', 'Zoom out', 'Zoom out'] as const) {
@@ -1762,9 +1795,11 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
 
   it('keeps the inks out of the SVG, so the export is the same with the annotations on or off', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 0xc7, g: 0xbc, b: 0x9f, a: 1 }));
+    saveOpaquePair({ r: 0xc7, g: 0xbc, b: 0x9f });
     const v = renderAnnotated();
     const svg = () => v.viewer().querySelector<SVGSVGElement>('svg.mep-svg')!;
+    // Weathered Limestone's paper, whose adjusted inks the export must not contain
+    expect(v.paper().style.backgroundColor).toBe('rgba(199, 188, 159, 1)');
     const on = exportedMarkup(svg());
     expect(v.gutters().every((g) => inks(g).every((ink) => ink !== ''))).toBe(true);
     expect(on).not.toMatch(/annotation|rgba\(82, 76, 62|rgba\(93, 74, 0/);
@@ -1775,7 +1810,7 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
 
   it('shows no gutters, and nothing breaks, without annotations, and in Date mode keeps both coloured', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 20, g: 40, b: 90, a: 1 }));
+    saveOpaquePair({ r: 20, g: 40, b: 90 });
     const v = renderAnnotated();
     act(() => v.settings().setShowTierAnnotations(false));
     expect(v.gutters()).toHaveLength(0);

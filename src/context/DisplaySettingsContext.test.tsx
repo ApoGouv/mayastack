@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { StrictMode, useEffect } from 'react';
+import { StrictMode, useEffect, useLayoutEffect, useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '@/App';
@@ -7,6 +7,7 @@ import DisplaySettings from '@components/DisplaySettings';
 import { ThemeSelector } from '@components/ThemeSelector';
 import { useDisplaySettings } from '@/hooks/useDisplaySettings';
 import type { RgbaColor } from '@/types/colors';
+import type { Material } from '@utils/materials';
 import type { DisplaySettingsContextType } from './DisplaySettingsContextTypes';
 import { DisplaySettingsProvider } from './DisplaySettingsContext';
 
@@ -21,6 +22,9 @@ const SHOW_TIER_ANNOTATIONS_KEY = 'mayastack:showTierAnnotations';
 
 const DEFAULT_BACKGROUND: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
 const DEFAULT_GLYPH: RgbaColor = { r: 0, g: 0, b: 0, a: 1 };
+// Limestone, written out (#FAF8F5, #14171D): the pair that replaces a rejected saved pair
+const LIMESTONE_BACKGROUND: RgbaColor = { r: 250, g: 248, b: 245, a: 1 };
+const LIMESTONE_GLYPH: RgbaColor = { r: 20, g: 23, b: 29, a: 1 };
 
 beforeEach(() => {
   localStorage.clear();
@@ -181,11 +185,13 @@ describe('DisplaySettingsProvider with working storage', () => {
     localStorage.setItem(SHOW_PLACE_TIER_GUIDES_KEY, 'true');
     localStorage.setItem(SHOW_TIER_HAIRLINES_KEY, 'true');
     localStorage.setItem(SHOW_TIER_ANNOTATIONS_KEY, 'true');
-    localStorage.setItem(BACKGROUND_COLOR_KEY, '{"r":10,"g":20,"b":30,"a":0.4}');
-    localStorage.setItem(GLYPH_COLOR_KEY, '{"r":200,"g":100,"b":0,"a":0}');
+    localStorage.setItem(BACKGROUND_COLOR_KEY, '{"r":10,"g":20,"b":30,"a":1}');
+    localStorage.setItem(GLYPH_COLOR_KEY, '{"r":200,"g":100,"b":0,"a":1}');
     const writes = watchWrites();
     const { settings, unmount } = renderProbe({ strict });
 
+    expect(settings().backgroundColor).toEqual({ r: 10, g: 20, b: 30, a: 1 });
+    expect(settings().glyphColor).toEqual({ r: 200, g: 100, b: 0, a: 1 });
     expect(settings().theme).toBe('dark');
     expect(settings().showGrid).toBe(true);
     expect(settings().showPlaceTierGuides).toBe(true);
@@ -306,18 +312,20 @@ describe('DisplaySettingsProvider colours', () => {
 
     expect(settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
     expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+    expect(settings().unsupportedMaterialNotice).toBe(false);
     unmount();
     expect(writes(BACKGROUND_COLOR_KEY)).toEqual([]);
     expect(writes(GLYPH_COLOR_KEY)).toEqual([]);
   });
 
-  it('starts from the saved colours, alpha included', () => {
-    localStorage.setItem(BACKGROUND_COLOR_KEY, '{"r":10,"g":20,"b":30,"a":0.4}');
-    localStorage.setItem(GLYPH_COLOR_KEY, '{"r":200,"g":100,"b":0,"a":0}');
+  it('starts from the saved colours, as an opaque pair', () => {
+    localStorage.setItem(BACKGROUND_COLOR_KEY, '{"r":10,"g":20,"b":30,"a":1}');
+    localStorage.setItem(GLYPH_COLOR_KEY, '{"r":200,"g":100,"b":0,"a":1}');
     const { settings } = renderProbe();
 
-    expect(settings().backgroundColor).toEqual({ r: 10, g: 20, b: 30, a: 0.4 });
-    expect(settings().glyphColor).toEqual({ r: 200, g: 100, b: 0, a: 0 });
+    expect(settings().backgroundColor).toEqual({ r: 10, g: 20, b: 30, a: 1 });
+    expect(settings().glyphColor).toEqual({ r: 200, g: 100, b: 0, a: 1 });
+    expect(settings().unsupportedMaterialNotice).toBe(false);
   });
 
   it.each([
@@ -328,17 +336,24 @@ describe('DisplaySettingsProvider colours', () => {
     ['an out-of-range alpha', '{"r":10,"g":20,"b":30,"a":2}'],
     ['a non-finite value', '{"r":10,"g":20,"b":30,"a":1e999}'],
     ['a CSS colour', 'rgba(10, 20, 30, 1)'],
-  ])('uses the default colours instead of %s, and the other settings still load', (_name, value) => {
+    ['a translucent colour', '{"r":10,"g":20,"b":30,"a":0.4}'],
+  ])('uses Limestone, as a whole pair, instead of %s, and the other settings still load', (_name, value) => {
     localStorage.setItem(BACKGROUND_COLOR_KEY, value);
     localStorage.setItem(GLYPH_COLOR_KEY, value);
     localStorage.setItem(THEME_KEY, 'dark');
     localStorage.setItem(SHOW_GRID_KEY, 'true');
     const { settings } = renderProbe();
 
-    expect(settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
-    expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+    expect(settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+    expect(settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+    expect(settings().unsupportedMaterialNotice).toBe(true);
     expect(settings().theme).toBe('dark');
     expect(settings().showGrid).toBe(true);
+    // The rejected pair is removed; the other settings are kept
+    expect(stored(BACKGROUND_COLOR_KEY)).toBeNull();
+    expect(stored(GLYPH_COLOR_KEY)).toBeNull();
+    expect(stored(THEME_KEY)).toBe('dark');
+    expect(stored(SHOW_GRID_KEY)).toBe('true');
   });
 
   it('applies each change at once, and saves only the latest colour of each, 300 ms after the last change', () => {
@@ -363,12 +378,13 @@ describe('DisplaySettingsProvider colours', () => {
 
     act(() => vi.advanceTimersByTime(1));
     expect(backgroundWrites()).toEqual(['{"r":5,"g":0,"b":0,"a":1}']);
-    expect(glyphWrites()).toEqual(['{"r":9,"g":8,"b":7,"a":0.65}']);
+    // The glyph key is removed first, then written last, completing the pair
+    expect(glyphWrites()).toEqual([null, '{"r":9,"g":8,"b":7,"a":0.65}']);
 
     // Nothing more is saved later
     act(() => vi.advanceTimersByTime(1000));
     expect(backgroundWrites()).toHaveLength(1);
-    expect(glyphWrites()).toHaveLength(1);
+    expect(glyphWrites()).toHaveLength(2);
   });
 
   it('saves the latest colours at once when the provider unmounts, and not again later', () => {
@@ -396,6 +412,8 @@ describe('DisplaySettingsProvider colours', () => {
     expect(stored(GLYPH_COLOR_KEY)).toBeNull();
     window.dispatchEvent(new Event('pagehide'));
     expect(storedColor(GLYPH_COLOR_KEY)).toEqual({ r: 1, g: 2, b: 3, a: 0.3 });
+    // With the background, as a pair
+    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual(DEFAULT_BACKGROUND);
   });
 
   it('saves the latest colour at once when the page is hidden, but not when it is shown', () => {
@@ -410,20 +428,38 @@ describe('DisplaySettingsProvider colours', () => {
     visibility.mockReturnValue('hidden');
     document.dispatchEvent(new Event('visibilitychange'));
     expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual({ r: 1, g: 2, b: 3, a: 1 });
+    expect(storedColor(GLYPH_COLOR_KEY)).toEqual(DEFAULT_GLYPH);
   });
 
   it('restores saved colours after the provider mounts again', () => {
     const first = renderProbe();
-    act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 0.44 }));
-    act(() => first.settings().setGlyphColor({ r: 55, g: 66, b: 77, a: 0.88 }));
+    act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 1 }));
+    act(() => first.settings().setGlyphColor({ r: 55, g: 66, b: 77, a: 1 }));
     first.unmount();
 
     const second = renderProbe();
-    expect(second.settings().backgroundColor).toEqual({ r: 11, g: 22, b: 33, a: 0.44 });
-    expect(second.settings().glyphColor).toEqual({ r: 55, g: 66, b: 77, a: 0.88 });
+    expect(second.settings().backgroundColor).toEqual({ r: 11, g: 22, b: 33, a: 1 });
+    expect(second.settings().glyphColor).toEqual({ r: 55, g: 66, b: 77, a: 1 });
+    expect(second.settings().unsupportedMaterialNotice).toBe(false);
   });
 
-  it('saves a colour chosen with the colour picker, alpha included', () => {
+  // Until the colour pickers become opaque-only (UI-15 S4/S5), a translucent colour still applies
+  // for the visit, and is saved, but a translucent pair is not restored
+  it('applies and saves a translucent colour for the visit, but replaces the pair with Limestone on the next load', () => {
+    const first = renderProbe();
+    act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 0.44 }));
+    expect(first.settings().backgroundColor).toEqual({ r: 11, g: 22, b: 33, a: 0.44 });
+    first.unmount();
+    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual({ r: 11, g: 22, b: 33, a: 0.44 });
+    expect(storedColor(GLYPH_COLOR_KEY)).toEqual(DEFAULT_GLYPH);
+
+    const second = renderProbe();
+    expect(second.settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+    expect(second.settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+    expect(second.settings().unsupportedMaterialNotice).toBe(true);
+  });
+
+  it('saves a colour chosen with the colour picker, alpha included, with the other colour', () => {
     vi.useFakeTimers();
     render(
       <DisplaySettingsProvider>
@@ -440,7 +476,420 @@ describe('DisplaySettingsProvider colours', () => {
     const saved = storedColor(GLYPH_COLOR_KEY);
     expect(saved.a).toBe(0.95);
     expect(Object.keys(saved).sort()).toEqual(['a', 'b', 'g', 'r']);
+    // The background is saved with it, unchanged, so that the pair is complete
+    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual(DEFAULT_BACKGROUND);
+  });
+});
+
+// UI-15 S1: the background and glyph colours are read, applied and saved as one pair
+describe('DisplaySettingsProvider colour pair', () => {
+  const VALID_BG = '{"r":10,"g":20,"b":30,"a":1}';
+  const VALID_GLYPH = '{"r":200,"g":100,"b":0,"a":1}';
+  const DARK_STELA: Material = { background: { r: 0x1d, g: 0x20, b: 0x26 }, glyph: { r: 0xf2, g: 0xca, b: 0x50 } };
+  const A: RgbaColor = { r: 1, g: 2, b: 3, a: 1 };
+  const B: RgbaColor = { r: 4, g: 5, b: 6, a: 1 };
+
+  /** Makes reading one key throw, while the other keys read as saved */
+  function failReadOf(key: string) {
+    const saved = Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)]));
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) => {
+      if (k === key) blocked();
+      return saved[k] ?? null;
+    });
+    storageSpies.push(spy);
+  }
+
+  /**
+   * Renders the provider with a child that acts in a layout effect: after the first render, but
+   * before the provider's effects run, as a change made before the saved pair's recovery
+   */
+  function renderWithEarlyAction(action: (settings: DisplaySettingsContextType) => void) {
+    function EarlyAction() {
+      const settings = useDisplaySettings();
+      const done = useRef(false);
+      useLayoutEffect(() => {
+        if (done.current) return;
+        done.current = true;
+        action(settings);
+      });
+      return null;
+    }
+    const latest: { settings?: DisplaySettingsContextType } = {};
+    const result = render(
+      <DisplaySettingsProvider>
+        <EarlyAction />
+        <SettingsProbe onSettings={(settings) => { latest.settings = settings; }} />
+      </DisplaySettingsProvider>
+    );
+    return { ...result, settings: () => latest.settings! };
+  }
+
+  describe.each([false, true])('on load (Strict Mode: %s)', (strict) => {
+    it.each([
+      ['a preset', '{"r":29,"g":32,"b":38,"a":1}', '{"r":242,"g":202,"b":80,"a":1}'],
+      ['a custom pair', VALID_BG, VALID_GLYPH],
+    ])('keeps %s as saved, writing nothing', (_name, background, glyph) => {
+      localStorage.setItem(BACKGROUND_COLOR_KEY, background);
+      localStorage.setItem(GLYPH_COLOR_KEY, glyph);
+      const writes = watchWrites();
+      const { settings, unmount } = renderProbe({ strict });
+
+      expect(settings().backgroundColor).toEqual(JSON.parse(background));
+      expect(settings().glyphColor).toEqual(JSON.parse(glyph));
+      expect(settings().unsupportedMaterialNotice).toBe(false);
+      unmount();
+      expect(writes.all()).toEqual([]);
+    });
+
+    it.each([
+      ['only a background', VALID_BG, null],
+      ['only a glyph colour', null, VALID_GLYPH],
+      ['a valid background and an invalid glyph colour', VALID_BG, '{"r":300,"g":0,"b":0,"a":1}'],
+      ['a translucent glyph colour', VALID_BG, '{"r":200,"g":100,"b":0,"a":0.5}'],
+      ['two invalid colours', 'x', 'y'],
+    ])('replaces %s with Limestone, never a mixed pair, and removes what was rejected once', (_name, background, glyph) => {
+      if (background !== null) localStorage.setItem(BACKGROUND_COLOR_KEY, background);
+      if (glyph !== null) localStorage.setItem(GLYPH_COLOR_KEY, glyph);
+      const writes = watchWrites();
+      const { settings, unmount } = renderProbe({ strict });
+
+      expect(settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+      expect(settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+      expect(settings().unsupportedMaterialNotice).toBe(true);
+      unmount();
+      // Removals only, once each, even when Strict Mode runs the effects twice; no colour written
+      expect(writes.all()).toEqual([
+        ...(background !== null ? [[BACKGROUND_COLOR_KEY, null]] : []),
+        ...(glyph !== null ? [[GLYPH_COLOR_KEY, null]] : []),
+      ]);
+      expect(localStorage.length).toBe(0);
+    });
+  });
+
+  it('keeps Limestone and the notice, without an error, when the rejected pair cannot be removed', () => {
+    localStorage.setItem(BACKGROUND_COLOR_KEY, VALID_BG);
+    const removeItem = failStorage('removeItem');
+    const { settings } = renderProbe();
+
+    expect(removeItem).toHaveBeenCalledWith(BACKGROUND_COLOR_KEY);
+    expect(settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+    expect(settings().unsupportedMaterialNotice).toBe(true);
+    expect(stored(BACKGROUND_COLOR_KEY)).toBe(VALID_BG);
+  });
+
+  it('does not remove a pair chosen before the recovery runs, which is then saved instead', () => {
+    vi.useFakeTimers();
+    localStorage.setItem(BACKGROUND_COLOR_KEY, VALID_BG);
+    localStorage.setItem(GLYPH_COLOR_KEY, 'x');
+    const writes = watchWrites();
+    const { settings } = renderWithEarlyAction((s) => s.setMaterial(DARK_STELA));
+
+    expect(settings().backgroundColor).toEqual({ ...DARK_STELA.background, a: 1 });
+    expect(settings().unsupportedMaterialNotice).toBe(true);
+    expect(writes.all()).toEqual([]);
+    act(() => vi.advanceTimersByTime(300));
+    expect(writes.all()).toEqual([
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, '{"r":29,"g":32,"b":38,"a":1}'],
+      [GLYPH_COLOR_KEY, '{"r":242,"g":202,"b":80,"a":1}'],
+    ]);
+  });
+
+  it('removes only a key that still holds the rejected text, not one written since by someone else', () => {
+    localStorage.setItem(BACKGROUND_COLOR_KEY, VALID_BG);
+    localStorage.setItem(GLYPH_COLOR_KEY, 'x');
+    // As another tab saving a new background between the read and the recovery
+    renderWithEarlyAction(() => localStorage.setItem(BACKGROUND_COLOR_KEY, '{"r":7,"g":7,"b":7,"a":1}'));
+
+    expect(stored(BACKGROUND_COLOR_KEY)).toBe('{"r":7,"g":7,"b":7,"a":1}');
+    expect(stored(GLYPH_COLOR_KEY)).toBeNull();
+  });
+
+  describe('when the saved colours cannot be read', () => {
+    it.each([
+      ['both keys', null],
+      ['the background key, beside a valid glyph colour', BACKGROUND_COLOR_KEY],
+      ['the glyph key, beside a valid background', GLYPH_COLOR_KEY],
+    ])('uses the defaults silently, removing nothing, when reading %s fails', (_name, key) => {
+      localStorage.setItem(BACKGROUND_COLOR_KEY, VALID_BG);
+      localStorage.setItem(GLYPH_COLOR_KEY, VALID_GLYPH);
+      if (key === null) failStorage('getItem');
+      else failReadOf(key);
+      const writes = watchWrites();
+      const { settings, unmount } = renderProbe();
+
+      expect(settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
+      expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+      expect(settings().unsupportedMaterialNotice).toBe(false);
+      unmount();
+      expect(writes.all()).toEqual([]);
+    });
+
+    it('ignores an invalid readable side too: no notice and no removal', () => {
+      localStorage.setItem(GLYPH_COLOR_KEY, 'x');
+      failReadOf(BACKGROUND_COLOR_KEY);
+      const writes = watchWrites();
+      const { settings, unmount } = renderProbe();
+
+      expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+      expect(settings().unsupportedMaterialNotice).toBe(false);
+      unmount();
+      expect(writes.all()).toEqual([]);
+    });
+
+    it('uses the defaults silently when the storage itself is blocked', () => {
+      vi.spyOn(window, 'localStorage', 'get').mockImplementation(blocked);
+      const { settings } = renderProbe();
+
+      expect(settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
+      expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+      expect(settings().unsupportedMaterialNotice).toBe(false);
+    });
+  });
+
+  it('dismisses the notice for the visit, writing nothing', () => {
+    localStorage.setItem(BACKGROUND_COLOR_KEY, 'x');
+    const { settings } = renderProbe();
+    expect(settings().unsupportedMaterialNotice).toBe(true);
+    const writes = watchWrites();
+
+    act(() => settings().dismissUnsupportedMaterialNotice());
+    expect(settings().unsupportedMaterialNotice).toBe(false);
+    expect(settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+    expect(writes.all()).toEqual([]);
+  });
+
+  it('applies a material at once, and saves both colours together with an alpha of 1', () => {
+    vi.useFakeTimers();
+    const writes = watchWrites();
+    const { settings } = renderProbe();
+
+    act(() => settings().setMaterial(DARK_STELA));
+    expect(settings().backgroundColor).toEqual({ ...DARK_STELA.background, a: 1 });
+    expect(settings().glyphColor).toEqual({ ...DARK_STELA.glyph, a: 1 });
+    act(() => vi.advanceTimersByTime(299));
+    expect(writes.all()).toEqual([]);
+    act(() => vi.advanceTimersByTime(1));
+    expect(writes.all()).toEqual([
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, '{"r":29,"g":32,"b":38,"a":1}'],
+      [GLYPH_COLOR_KEY, '{"r":242,"g":202,"b":80,"a":1}'],
+    ]);
+  });
+
+  it.each([
+    ['a fractional channel', { background: { r: 1.5, g: 0, b: 0 }, glyph: { r: 0, g: 0, b: 0 } }],
+    ['an out-of-range channel', { background: { r: 0, g: 0, b: 0 }, glyph: { r: 256, g: 0, b: 0 } }],
+    ['a missing channel', { background: { r: 0, g: 0 }, glyph: { r: 0, g: 0, b: 0 } }],
+    ['a translucent background', { background: { r: 0x1d, g: 0x20, b: 0x26, a: 0.5 }, glyph: { r: 0xf2, g: 0xca, b: 0x50 } }],
+    ['a transparent glyph colour', { background: { r: 0x1d, g: 0x20, b: 0x26 }, glyph: { r: 0xf2, g: 0xca, b: 0x50, a: 0 } }],
+    ['an unexpected colour field', { background: { r: 0x1d, g: 0x20, b: 0x26, x: 1 }, glyph: { r: 0xf2, g: 0xca, b: 0x50 } }],
+  ])('rejects a material with %s, changing and saving nothing', (_name, material) => {
+    vi.useFakeTimers();
+    const writes = watchWrites();
+    const { settings, unmount } = renderProbe();
+
+    expect(() => settings().setMaterial(material as Material)).toThrow(RangeError);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
+    expect(settings().glyphColor).toEqual(DEFAULT_GLYPH);
+    unmount();
+    expect(writes.all()).toEqual([]);
+  });
+
+  it.each([
+    ['the background, then the glyph colour', (s: DisplaySettingsContextType) => { s.setBackgroundColor(A); s.setGlyphColor(B); }, A, B],
+    ['the glyph colour, then the background', (s: DisplaySettingsContextType) => { s.setGlyphColor(B); s.setBackgroundColor(A); }, A, B],
+    ['the background three times', (s: DisplaySettingsContextType) => { s.setBackgroundColor(B); s.setBackgroundColor(DEFAULT_GLYPH); s.setBackgroundColor(A); }, A, DEFAULT_GLYPH],
+    ['a material, then the background', (s: DisplaySettingsContextType) => { s.setMaterial(DARK_STELA); s.setBackgroundColor(A); }, A, { ...DARK_STELA.glyph, a: 1 }],
+    ['the glyph colour, then a material', (s: DisplaySettingsContextType) => { s.setGlyphColor(B); s.setMaterial(DARK_STELA); }, { ...DARK_STELA.background, a: 1 }, { ...DARK_STELA.glyph, a: 1 }],
+  ])('keeps every change made in one event: %s', (_name, changes, background, glyph) => {
+    vi.useFakeTimers();
+    const writes = watchWrites();
+    const { settings } = renderProbe();
+
+    act(() => changes(settings()));
+    expect(settings().backgroundColor).toEqual(background);
+    expect(settings().glyphColor).toEqual(glyph);
+    act(() => vi.advanceTimersByTime(300));
+    expect(writes.all()).toEqual([
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, JSON.stringify(background)],
+      [GLYPH_COLOR_KEY, JSON.stringify(glyph)],
+    ]);
+  });
+
+  it('saves the latest complete pair at each save, never an older colour beside a newer one', () => {
+    vi.useFakeTimers();
+    const writes = watchWrites();
+    const { settings, unmount } = renderProbe();
+
+    act(() => settings().setBackgroundColor(A));
+    window.dispatchEvent(new Event('pagehide'));
+    act(() => settings().setGlyphColor(B));
+    act(() => vi.advanceTimersByTime(300));
+    act(() => settings().setBackgroundColor(B));
+    unmount();
+    expect(writes.all()).toEqual([
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, JSON.stringify(A)],
+      [GLYPH_COLOR_KEY, JSON.stringify(DEFAULT_GLYPH)],
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, JSON.stringify(A)],
+      [GLYPH_COLOR_KEY, JSON.stringify(B)],
+      [GLYPH_COLOR_KEY, null],
+      [BACKGROUND_COLOR_KEY, JSON.stringify(B)],
+      [GLYPH_COLOR_KEY, JSON.stringify(B)],
+    ]);
+  });
+
+  it('recovers on the next load when only the first colour of a pair could be saved', () => {
+    vi.useFakeTimers();
+    const setItem = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (key === GLYPH_COLOR_KEY) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      setItem(key, value);
+    });
+    storageSpies.push(spy);
+    const first = renderProbe();
+
+    // The failed write is quiet: the pair still applies for the visit
+    act(() => first.settings().setMaterial(DARK_STELA));
+    expect(() => act(() => vi.advanceTimersByTime(300))).not.toThrow();
+    expect(first.settings().glyphColor).toEqual({ ...DARK_STELA.glyph, a: 1 });
+    expect(stored(BACKGROUND_COLOR_KEY)).toBe('{"r":29,"g":32,"b":38,"a":1}');
+    expect(stored(GLYPH_COLOR_KEY)).toBeNull();
+    first.unmount();
+
+    // Only the background was saved: an incomplete pair, rejected and removed on the next load
+    spy.mockRestore();
+    const second = renderProbe();
+    expect(second.settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+    expect(second.settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+    expect(second.settings().unsupportedMaterialNotice).toBe(true);
     expect(stored(BACKGROUND_COLOR_KEY)).toBeNull();
+  });
+
+  // A save removes the glyph key, then writes the background, then the glyph, each step only if
+  // the one before worked: a failed save never leaves an old colour beside a new one
+  describe('when a save fails part-way, over a saved pair', () => {
+    const quotaExceeded = () => {
+      throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    };
+
+    /** Makes writing one key fail, while the other keys are written as usual */
+    function failSetItemFor(key: string) {
+      const setItem = localStorage.setItem.bind(localStorage);
+      const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, value: string) => {
+        if (k === key) quotaExceeded();
+        setItem(k, value);
+      });
+      storageSpies.push(spy);
+      return spy;
+    }
+
+    /** Makes removing one key fail, while the other keys are removed as usual */
+    function failRemoveItemFor(key: string) {
+      const removeItem = localStorage.removeItem.bind(localStorage);
+      const spy = vi.spyOn(localStorage, 'removeItem').mockImplementation((k: string) => {
+        if (k === key) quotaExceeded();
+        removeItem(k);
+      });
+      storageSpies.push(spy);
+      return spy;
+    }
+
+    /** Chooses Dark Stela and lets its save run: quietly, the pair still applying for the visit */
+    function chooseDarkStela() {
+      vi.useFakeTimers();
+      const first = renderProbe();
+      act(() => first.settings().setMaterial(DARK_STELA));
+      expect(() => act(() => vi.advanceTimersByTime(300))).not.toThrow();
+      expect(first.settings().backgroundColor).toEqual({ ...DARK_STELA.background, a: 1 });
+      expect(first.settings().glyphColor).toEqual({ ...DARK_STELA.glyph, a: 1 });
+      expect(() => first.unmount()).not.toThrow();
+    }
+
+    beforeEach(() => {
+      localStorage.setItem(BACKGROUND_COLOR_KEY, VALID_BG);
+      localStorage.setItem(GLYPH_COLOR_KEY, VALID_GLYPH);
+    });
+
+    it('keeps the old pair as it was, writing neither new colour, when the glyph key cannot be removed', () => {
+      const removeItem = failRemoveItemFor(GLYPH_COLOR_KEY);
+      const setItem = vi.spyOn(localStorage, 'setItem');
+      storageSpies.push(setItem);
+      chooseDarkStela();
+
+      expect(removeItem).toHaveBeenCalledWith(GLYPH_COLOR_KEY);
+      expect(setItem).not.toHaveBeenCalledWith(BACKGROUND_COLOR_KEY, expect.anything());
+      expect(setItem).not.toHaveBeenCalledWith(GLYPH_COLOR_KEY, expect.anything());
+      expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual([VALID_BG, VALID_GLYPH]);
+
+      // The next load restores the old pair, whole
+      removeItem.mockRestore();
+      const second = renderProbe();
+      expect(second.settings().backgroundColor).toEqual(JSON.parse(VALID_BG));
+      expect(second.settings().glyphColor).toEqual(JSON.parse(VALID_GLYPH));
+      expect(second.settings().unsupportedMaterialNotice).toBe(false);
+    });
+
+    it('leaves the old background without a glyph colour when the new background cannot be written', () => {
+      const setItem = failSetItemFor(BACKGROUND_COLOR_KEY);
+      chooseDarkStela();
+
+      expect(setItem).toHaveBeenCalledWith(BACKGROUND_COLOR_KEY, '{"r":29,"g":32,"b":38,"a":1}');
+      expect(setItem).not.toHaveBeenCalledWith(GLYPH_COLOR_KEY, expect.anything());
+      expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual([VALID_BG, null]);
+
+      // An incomplete pair: rejected as a whole, and removed
+      setItem.mockRestore();
+      const second = renderProbe();
+      expect(second.settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+      expect(second.settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+      expect(second.settings().unsupportedMaterialNotice).toBe(true);
+      expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual([null, null]);
+    });
+
+    it('leaves the new background without a glyph colour when the new glyph colour cannot be written', () => {
+      const setItem = failSetItemFor(GLYPH_COLOR_KEY);
+      chooseDarkStela();
+
+      expect(setItem).toHaveBeenCalledWith(GLYPH_COLOR_KEY, '{"r":242,"g":202,"b":80,"a":1}');
+      expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual(['{"r":29,"g":32,"b":38,"a":1}', null]);
+
+      // An incomplete pair: rejected as a whole, and removed
+      setItem.mockRestore();
+      const second = renderProbe();
+      expect(second.settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
+      expect(second.settings().glyphColor).toEqual(LIMESTONE_GLYPH);
+      expect(second.settings().unsupportedMaterialNotice).toBe(true);
+      expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual([null, null]);
+    });
+  });
+
+  it('saves nothing, and starts from the defaults next time, when the first colour of a first save cannot be written', () => {
+    vi.useFakeTimers();
+    const setItem = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      if (key === BACKGROUND_COLOR_KEY) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+      setItem(key, value);
+    });
+    storageSpies.push(spy);
+    const first = renderProbe();
+
+    act(() => first.settings().setMaterial(DARK_STELA));
+    expect(() => act(() => vi.advanceTimersByTime(300))).not.toThrow();
+    expect(first.settings().backgroundColor).toEqual({ ...DARK_STELA.background, a: 1 });
+    expect(spy).not.toHaveBeenCalledWith(GLYPH_COLOR_KEY, expect.anything());
+    expect([stored(BACKGROUND_COLOR_KEY), stored(GLYPH_COLOR_KEY)]).toEqual([null, null]);
+    first.unmount();
+
+    spy.mockRestore();
+    const second = renderProbe();
+    expect(second.settings().backgroundColor).toEqual(DEFAULT_BACKGROUND);
+    expect(second.settings().glyphColor).toEqual(DEFAULT_GLYPH);
+    expect(second.settings().unsupportedMaterialNotice).toBe(false);
   });
 });
 
@@ -695,13 +1144,16 @@ describe('DisplaySettingsProvider without usable storage', () => {
     expect(stored(THEME_KEY)).toBeNull();
     expect(stored(SHOW_GRID_KEY)).toBeNull();
 
-    // A colour change is attempted when it is due, and fails quietly too
+    // A colour change is attempted when it is due, and fails quietly too: its first step, removing
+    // the glyph key, fails, so neither colour is then written
     cleanup();
     const probe = renderProbe();
     act(() => probe.settings().setBackgroundColor({ r: 1, g: 2, b: 3, a: 1 }));
     expect(probe.settings().backgroundColor).toEqual({ r: 1, g: 2, b: 3, a: 1 });
     probe.unmount();
-    expect(setItem).toHaveBeenCalledWith(BACKGROUND_COLOR_KEY, '{"r":1,"g":2,"b":3,"a":1}');
+    expect(removeItem).toHaveBeenCalledWith(GLYPH_COLOR_KEY);
+    expect(setItem).not.toHaveBeenCalledWith(BACKGROUND_COLOR_KEY, expect.anything());
+    expect(setItem).not.toHaveBeenCalledWith(GLYPH_COLOR_KEY, expect.anything());
     expect(stored(BACKGROUND_COLOR_KEY)).toBeNull();
   });
 

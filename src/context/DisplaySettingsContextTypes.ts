@@ -1,4 +1,5 @@
 import type { RgbaColor, ColorTheme } from '@/types/colors';
+import type { Material } from '@utils/materials';
 
 /**
  * Describes the shape of the ColorContext, including current
@@ -10,6 +11,14 @@ export interface DisplaySettingsContextType {
   setBackgroundColor: (color: RgbaColor) => void;
   glyphColor: RgbaColor;
   setGlyphColor: (color: RgbaColor) => void;
+  // Both colours as one opaque material, saved with an alpha of 1. Throws a RangeError for an
+  // invalid material (a channel that is not a whole number from 0 to 255), changing nothing.
+  setMaterial: (material: Material) => void;
+
+  // Whether the saved colours were rejected as a pair on load and replaced by Limestone. For
+  // this visit only: dismissing it is not remembered, and the rejected pair is removed.
+  unsupportedMaterialNotice: boolean;
+  dismissUnsupportedMaterialNotice: () => void;
 
   // Theme settings
   theme: ColorTheme;
