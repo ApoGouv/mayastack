@@ -321,6 +321,98 @@ test.describe('export and the interface theme', () => {
 });
 
 /**
+ * UI-15's export golden baseline: the SVG export, at its original size, compared byte for byte
+ * with fixed, committed files in e2e/fixtures/export-golden/. It protects the existing export
+ * output, including changes that would affect both themes alike, which the theme comparison
+ * above cannot see. The fixtures are never written by the tests: a deliberate change to the
+ * export replaces them by hand, after review (the actual output is attached to each result).
+ */
+test.describe('export golden baseline', () => {
+  const NUMBER = '8000400019';
+
+  /** Saved colour pairs, in the stored format, by the name used in their fixtures' filenames */
+  const MATERIALS = {
+    'white-black': { backgroundColor: '{"r":255,"g":255,"b":255,"a":1}', glyphColor: '{"r":0,"g":0,"b":0,"a":1}' },
+    limestone: { backgroundColor: '{"r":250,"g":248,"b":245,"a":1}', glyphColor: '{"r":20,"g":23,"b":29,"a":1}' },
+  } as const;
+
+  /** The fixture for a material and grid setting, as stored */
+  const readFixture = (material: keyof typeof MATERIALS, grid: boolean) =>
+    readFile(new URL(`./fixtures/export-golden/${NUMBER}-${material}-grid-${grid ? 'on' : 'off'}.svg`, import.meta.url));
+
+  /**
+   * Opens the app with the given theme and saved settings, shows the numeral, exports it as SVG
+   * at its original size, and attaches the file to the test's result
+   */
+  async function exportSvg(page: Page, theme: Theme, settings: Record<string, string>) {
+    await openWithTheme(page, theme, settings);
+    await page.getByLabel('Decimal integer').fill(NUMBER);
+    await expect(page.getByRole('group', { name: 'Numeral viewer' })).toBeVisible();
+    const svg = await exportFile(page, 'svg');
+    await test.info().attach('exported.svg', { body: svg, contentType: 'image/svg+xml' });
+    // A token inside the artwork would have no value outside the app (see the theme test above)
+    expect(svg.toString('utf8')).not.toContain('var(--');
+    return svg;
+  }
+
+  for (const material of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    for (const grid of [false, true]) {
+      for (const theme of ['light', 'dark'] as const) {
+        test(`exports the ${material} material with the grid ${grid ? 'on' : 'off'} in the ${theme} theme`, async ({ page }) => {
+          const svg = await exportSvg(page, theme, { showGrid: String(grid), ...MATERIALS[material] });
+          const fixture = await readFixture(material, grid);
+          expect(svg.toString('utf8')).toBe(fixture.toString('utf8'));
+          expect(svg.equals(fixture)).toBe(true);
+        });
+      }
+    }
+  }
+
+  /**
+   * A material's colours as the exported SVG writes them: the glyph colour in the root <svg>'s
+   * style, where the browser writes an opaque colour as rgb(), and the background as the first
+   * <rect>'s fill, written as given
+   */
+  type MaterialOutput = { glyph: string; background: string };
+
+  const LIMESTONE_OUTPUT: MaterialOutput = { glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' };
+
+  /**
+   * The colours exported when no colours are saved: today's white background and black glyphs.
+   * UI-15 S2 makes Limestone the default; this constant is then changed to LIMESTONE_OUTPUT.
+   */
+  const EXPECTED_DEFAULT_OUTPUT: MaterialOutput = { glyph: 'rgb(0, 0, 0)', background: 'rgba(255, 255, 255, 1)' };
+
+  /** The end of the root <svg> tag and the background <rect> after it, holding both colours */
+  const materialMarkup = ({ glyph, background }: MaterialOutput) =>
+    ` style="color: ${glyph};"><rect x="0" y="0" width="100%" height="100%" fill="${background}"/>`;
+
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  for (const grid of [false, true]) {
+    test(`exports the default material with no saved colours, with the grid ${grid ? 'on' : 'off'}`, async ({ page }) => {
+      const svg = (await exportSvg(page, 'light', { showGrid: String(grid) })).toString('utf8');
+
+      // The default colours are where the material's colours belong, and nowhere else: the
+      // markup holding them ends the root <svg> tag, and no other colour is written as rgb()
+      const markup = materialMarkup(EXPECTED_DEFAULT_OUTPUT);
+      expect(svg.startsWith('<svg ')).toBe(true);
+      expect(count(svg, markup)).toBe(1);
+      expect(svg.indexOf('>')).toBe(svg.indexOf(markup) + markup.indexOf('>'));
+      expect(count(svg, EXPECTED_DEFAULT_OUTPUT.glyph)).toBe(1);
+      expect(count(svg, EXPECTED_DEFAULT_OUTPUT.background)).toBe(1);
+      expect(count(svg, 'rgb(') + count(svg, 'rgba(')).toBe(2);
+
+      // With only those two values replaced, the export is the Limestone fixture, byte for byte
+      const asLimestone = svg.replace(markup, materialMarkup(LIMESTONE_OUTPUT));
+      const fixture = await readFixture('limestone', grid);
+      expect(asLimestone).toBe(fixture.toString('utf8'));
+      expect(Buffer.from(asLimestone, 'utf8').equals(fixture)).toBe(true);
+    });
+  }
+});
+
+/**
  * The design system applied to the existing components (UI-03 acceptance criteria): measured on
  * the rendered elements, in both themes, after their transitions have finished.
  */
