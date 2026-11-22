@@ -114,28 +114,22 @@ const getSystemPrefersDark = () => window.matchMedia(DARK_QUERY).matches;
 // The background and glyph colours, always applied and saved together, as one pair
 type ColorPair = { background: RgbaColor; glyph: RgbaColor };
 
-// Default color values: a white background and black glyphs, for users without saved colours
-const defaultColors = (): ColorPair => ({
-  background: { r: 255, g: 255, b: 255, a: 1 },
-  glyph: { r: 0, g: 0, b: 0, a: 1 },
-});
-
 const materialColors = (material: Material): ColorPair => ({
   background: toStoredColor(material.background),
   glyph: toStoredColor(material.glyph),
 });
 
-// The colours to start from: a saved pair as it is; Limestone, the whole pair, in place of a
-// rejected one; the defaults when nothing is saved or the saved pair could not be read
+// The colours to start from: a saved pair as it is; otherwise Limestone, the default material,
+// as a whole pair. Limestone is used silently when nothing is saved or the saved pair could not
+// be read, and in place of a rejected pair, which the notice then reports (UI-15 S2)
 const initialColors = (saved: SavedMaterialRead): ColorPair => {
   switch (saved.status) {
     case 'saved':
       return materialColors(saved.material);
     case 'unsupported':
-      return materialColors(LIMESTONE);
     case 'none':
     case 'unavailable':
-      return defaultColors();
+      return materialColors(LIMESTONE);
   }
 };
 

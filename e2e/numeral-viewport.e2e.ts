@@ -1554,7 +1554,7 @@ test.describe('browser storage', () => {
     await page.clock.install();
     await page.getByRole('button', { name: 'Glyph color:' }).click();
     await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
-    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /rgba\(0, 0, 0, 0\.95\)/);
+    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /rgba\(20, 23, 29, 0\.95\)/);
     await page.clock.runFor(300);
     expect(errors).toEqual([]);
   });
@@ -1593,6 +1593,12 @@ test.describe('browser storage', () => {
     await page.reload();
 
     expect(await renderedColours(page)).toEqual({ glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' });
+    // The replacement is reported in the settings panel, without blocking anything (UI-15 S2)
+    const notice = page
+      .getByRole('group', { name: 'Stela Material & Glyph Settings' })
+      .getByRole('status')
+      .filter({ hasText: 'Your saved colours couldn’t be used, so the Limestone material has been restored.' });
+    await expect(notice).toBeVisible();
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
     expect(exported).toContain('style="color: rgb(20, 23, 29);"');
     expect(exported).toContain('fill="rgba(250, 248, 245, 1)"');
@@ -1600,9 +1606,50 @@ test.describe('browser storage', () => {
     const saved = () =>
       page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
     expect(await saved()).toEqual([null, null]);
+    // Dismissed for the visit; then, with nothing saved, the next load is Limestone, the default,
+    // without the notice
+    await page.getByRole('button', { name: 'Dismiss notice' }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Stela Material & Glyph Settings' })).toBeFocused();
     await page.reload();
     expect(await saved()).toEqual([null, null]);
-    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(0, 0, 0)', background: 'rgba(255, 255, 255, 1)' });
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' });
+    await expect(page.getByRole('status').filter({ hasText: 'Limestone material has been restored' })).toHaveCount(0);
+  });
+
+  test('fits the unsupported-material notice, with its Dismiss button, inside the settings panel on a narrow screen', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('seeded')) return;
+      sessionStorage.setItem('seeded', 'true');
+      localStorage.setItem('mayastack:backgroundColor', 'x');
+    });
+    await page.reload();
+
+    const panel = page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+    const notice = panel.getByRole('status');
+    const dismiss = panel.getByRole('button', { name: 'Dismiss notice' });
+    await notice.scrollIntoViewIfNeeded();
+    await expect(notice).toBeVisible();
+    const [panelBox, noticeBox, dismissBox] = await Promise.all([panel.boundingBox(), notice.boundingBox(), dismiss.boundingBox()]);
+    // The text wraps beside the button, and both stay within the panel
+    for (const box of [noticeBox!, dismissBox!]) {
+      expect(box.x).toBeGreaterThanOrEqual(panelBox!.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width);
+    }
+    expect(noticeBox!.x + noticeBox!.width).toBeLessThanOrEqual(dismissBox!.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    // Dismissed with the keyboard, focus moving to the panel rather than being lost
+    await dismiss.focus();
+    await page.keyboard.press('Enter');
+    await expect(notice).toHaveCount(0);
+    await expect(panel).toBeFocused();
+    // Shown with the shared focus ring, as keyboard focus
+    expect(await panel.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+    // From the panel, Tab goes on to its first control
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
   });
 
   test('saves colours chosen with the picker once they settle, or at once when the page is left', async ({ page }) => {
@@ -1623,8 +1670,8 @@ test.describe('browser storage', () => {
     await page.clock.runFor(1);
     const [background, glyph] = await saved();
     expect(JSON.parse(background!)).toMatchObject({ a: 1 });
-    expect(JSON.parse(background!)).not.toEqual({ r: 255, g: 255, b: 255, a: 1 });
-    expect(JSON.parse(glyph!)).toEqual({ r: 0, g: 0, b: 0, a: 1 });
+    expect(JSON.parse(background!)).not.toEqual({ r: 250, g: 248, b: 245, a: 1 });
+    expect(JSON.parse(glyph!)).toEqual({ r: 20, g: 23, b: 29, a: 1 });
     await page.keyboard.press('Escape');
 
     // The glyph colour (brighter): left waiting, then saved with the background by the reload
@@ -1632,7 +1679,7 @@ test.describe('browser storage', () => {
     await page.getByRole('slider', { name: 'Color' }).press('ArrowUp');
     expect(await saved()).toEqual([background, glyph]);
     const chosen = await renderedColours(page);
-    expect(chosen.glyph).not.toBe('rgb(0, 0, 0)');
+    expect(chosen.glyph).not.toBe('rgb(20, 23, 29)');
 
     await page.reload();
     const [restoredBackground, restoredGlyph] = await saved();
@@ -1957,7 +2004,7 @@ test.describe('screen-only tier guides', () => {
 
   for (const [name, background, theme] of [
     ['white', { r: 255, g: 255, b: 255, a: 1 }, 'light'],
-    ['the default background in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark'],
+    ['white in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark'],
     ['mid grey', { r: 119, g: 119, b: 119, a: 1 }, 'light'],
     ['navy', { r: 20, g: 40, b: 90, a: 1 }, 'light'],
     ['black', { r: 0, g: 0, b: 0, a: 1 }, 'dark'],
@@ -2030,9 +2077,9 @@ test.describe('screen-only tier guides', () => {
     expect(styles).toEqual({
       svgPosition: 'relative',
       rectFill: 'rgba(0, 0, 0, 0)',
-      rectAttribute: 'rgba(255, 255, 255, 1)',
+      rectAttribute: 'rgba(250, 248, 245, 1)',
       layer: 'rgba(0, 0, 0, 0)',
-      paper: 'rgb(255, 255, 255)',
+      paper: 'rgb(250, 248, 245)',
     });
 
     // Without the cards, the SVG is not lifted, and its background stays transparent over the paper
@@ -2045,7 +2092,7 @@ test.describe('screen-only tier guides', () => {
         getComputedStyle(viewer.querySelector('[data-numeral-paper]')!).backgroundColor,
       ];
     });
-    expect(plain).toEqual(['static', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)']);
+    expect(plain).toEqual(['static', 'rgba(0, 0, 0, 0)', 'rgb(250, 248, 245)']);
   });
 
   // The screen-only rule keys on the SVG's first child: with the grid on, that must still be the
@@ -4226,7 +4273,7 @@ test.describe('annotation label contrast', () => {
       await page.evaluate((theme) => {
         localStorage.setItem('mayastack:theme', theme);
         localStorage.setItem('mayastack:showTierAnnotations', 'true');
-        // No saved colours: the default paper
+        // No saved colours: the default paper, Limestone
         localStorage.removeItem('mayastack:backgroundColor');
         localStorage.removeItem('mayastack:glyphColor');
       }, theme);
@@ -4238,7 +4285,7 @@ test.describe('annotation label contrast', () => {
         )
       );
     }
-    // The default white paper takes the light theme's tokens in the dark theme too
+    // The default Limestone paper takes the light theme's tokens in the dark theme too
     expect(inks.light).toEqual([PREFERRED_INKS.light['fg-subtle'], PREFERRED_INKS.light['accent-fg']]);
     expect(inks.dark).toEqual(inks.light);
   });

@@ -20,11 +20,12 @@ const SHOW_PLACE_TIER_GUIDES_KEY = 'mayastack:showPlaceTierGuides';
 const SHOW_TIER_HAIRLINES_KEY = 'mayastack:showTierHairlines';
 const SHOW_TIER_ANNOTATIONS_KEY = 'mayastack:showTierAnnotations';
 
-const DEFAULT_BACKGROUND: RgbaColor = { r: 255, g: 255, b: 255, a: 1 };
-const DEFAULT_GLYPH: RgbaColor = { r: 0, g: 0, b: 0, a: 1 };
 // Limestone, written out (#FAF8F5, #14171D): the pair that replaces a rejected saved pair
 const LIMESTONE_BACKGROUND: RgbaColor = { r: 250, g: 248, b: 245, a: 1 };
 const LIMESTONE_GLYPH: RgbaColor = { r: 20, g: 23, b: 29, a: 1 };
+// The default colours, for users without saved colours, are Limestone too (UI-15 S2)
+const DEFAULT_BACKGROUND: RgbaColor = LIMESTONE_BACKGROUND;
+const DEFAULT_GLYPH: RgbaColor = LIMESTONE_GLYPH;
 
 beforeEach(() => {
   localStorage.clear();
@@ -316,6 +317,22 @@ describe('DisplaySettingsProvider colours', () => {
     unmount();
     expect(writes(BACKGROUND_COLOR_KEY)).toEqual([]);
     expect(writes(GLYPH_COLOR_KEY)).toEqual([]);
+  });
+
+  // UI-15 S2: the default is Limestone, no longer white and black, and it is never saved by
+  // itself, so it stays the default, silently, on every later load
+  it('starts from Limestone without saved colours, silently, on every load, saving nothing', () => {
+    const writes = watchWrites();
+    for (let load = 0; load < 2; load++) {
+      const { settings, unmount } = renderProbe();
+      expect(settings().backgroundColor).toEqual({ r: 0xfa, g: 0xf8, b: 0xf5, a: 1 });
+      expect(settings().glyphColor).toEqual({ r: 0x14, g: 0x17, b: 0x1d, a: 1 });
+      expect(settings().unsupportedMaterialNotice).toBe(false);
+      unmount();
+    }
+    expect(writes.all()).toEqual([]);
+    expect(stored(BACKGROUND_COLOR_KEY)).toBeNull();
+    expect(stored(GLYPH_COLOR_KEY)).toBeNull();
   });
 
   it('starts from the saved colours, as an opaque pair', () => {

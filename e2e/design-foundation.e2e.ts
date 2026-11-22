@@ -378,10 +378,10 @@ test.describe('export golden baseline', () => {
   const LIMESTONE_OUTPUT: MaterialOutput = { glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' };
 
   /**
-   * The colours exported when no colours are saved: today's white background and black glyphs.
-   * UI-15 S2 makes Limestone the default; this constant is then changed to LIMESTONE_OUTPUT.
+   * The colours exported when no colours are saved: Limestone, the default since UI-15 S2 (before
+   * it, a white background and black glyphs). The export then equals the Limestone fixture.
    */
-  const EXPECTED_DEFAULT_OUTPUT: MaterialOutput = { glyph: 'rgb(0, 0, 0)', background: 'rgba(255, 255, 255, 1)' };
+  const EXPECTED_DEFAULT_OUTPUT: MaterialOutput = LIMESTONE_OUTPUT;
 
   /** The end of the root <svg> tag and the background <rect> after it, holding both colours */
   const materialMarkup = ({ glyph, background }: MaterialOutput) =>

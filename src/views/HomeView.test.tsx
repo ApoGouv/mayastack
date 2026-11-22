@@ -1136,8 +1136,8 @@ describe('HomeView tier guides', () => {
     expect(cardLayer()!.nextElementSibling).toBe(numeralSvg());
     expect(cardLayer()!.hasAttribute('data-numeral-underlay')).toBe(true);
     expect(cardLayer()!.style.backgroundColor).toBe('');
-    expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
-    expect(numeralSvg().querySelector('rect')!.getAttribute('fill')).toBe('rgba(255, 255, 255, 1)');
+    expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
+    expect(numeralSvg().querySelector('rect')!.getAttribute('fill')).toBe('rgba(250, 248, 245, 1)');
     expect(numeralSvg().contains(cardLayer())).toBe(false);
     expect(viewer().querySelectorAll('svg')).toHaveLength(1);
 
@@ -1196,7 +1196,7 @@ describe('HomeView tier guides', () => {
     const svgRects = () =>
       [...numeralSvg().children].filter((el) => el.localName === 'rect').map((rect) => rect.getAttribute('fill'));
     expect(numeralSvg().firstElementChild!.localName).toBe('rect');
-    expect(svgRects()).toEqual(['rgba(255, 255, 255, 1)', 'url(#grid)']);
+    expect(svgRects()).toEqual(['rgba(250, 248, 245, 1)', 'url(#grid)']);
 
     fireEvent.click(bandsSwitch());
     expect(state()).toEqual(['false', 'true', 'true']);
@@ -1663,19 +1663,19 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
     localStorage.clear();
   });
 
-  /** Saves a paper colour as a complete, opaque pair, with the default black glyph colour */
+  /** Saves a paper colour as a complete, opaque pair, with a black glyph colour */
   const saveOpaquePair = (paper: { r: number; g: number; b: number }) => {
     localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ ...paper, a: 1 }));
     localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
   };
 
-  it('gives both gutters the default white paper’s colour, as the paper has it', () => {
+  it('gives both gutters the default Limestone paper’s colour, as the paper has it', () => {
     fakeSystemScheme();
     const v = renderAnnotated();
     expect(v.gutters()).toHaveLength(2);
-    expect(v.paper().style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
+    expect(v.paper().style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
     for (const gutter of v.gutters()) {
-      expect(gutter.style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
+      expect(gutter.style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
       // Its place, layer and fallback colour as they were
       expect(gutter.className.split(' ')).toEqual(expect.arrayContaining(['sticky', 'z-10', 'w-12', 'bg-canvas']));
     }
@@ -1706,7 +1706,7 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
     const setDark = fakeSystemScheme();
     const v = renderAnnotated();
     const colours = () => v.gutters().map((g) => g.style.backgroundColor);
-    expect(colours()).toEqual(['rgba(255, 255, 255, 1)', 'rgba(255, 255, 255, 1)']);
+    expect(colours()).toEqual(['rgba(250, 248, 245, 1)', 'rgba(250, 248, 245, 1)']);
 
     const translucent = { r: 200, g: 120, b: 30, a: 0.5 };
     act(() => v.settings().setBackgroundColor(translucent));
@@ -1752,8 +1752,9 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   ];
   const css = (c: { r: number; g: number; b: number }) => rgbaToCss({ ...c, a: 1 });
 
-  it('gives the labels the dark inks on the default white paper in the dark theme, not the dark theme’s light tokens', () => {
+  it('gives the labels the dark inks on a saved white paper in the dark theme, not the dark theme’s light tokens', () => {
     const setDark = fakeSystemScheme();
+    saveOpaquePair({ r: 255, g: 255, b: 255 });
     const v = renderAnnotated();
     setDark(true);
     expect(v.settings().resolvedTheme).toBe('dark');
