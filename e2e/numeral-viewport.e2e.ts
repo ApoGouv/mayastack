@@ -4356,7 +4356,10 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
       };
     });
 
-  test('adds the bleed before the paper’s ring and shadow, keeping both, only while the gutters are shown, and moves nothing', async ({ page }) => {
+  // Changed deliberately in UI-15, Part B: at rest the bleed replaces the paper's ring and shadow,
+  // which the numeral group then carries around the gutters and the paper (see the group frame's
+  // tests below, which also check the paper's frame while a zoom animates)
+  test('adds the bleed in place of the paper’s ring and shadow, only while the gutters are shown, and moves nothing', async ({ page }) => {
     const viewer = await showAnnotated(page, 1600);
     const annotationSwitch = page.getByRole('switch', { name: 'Show Tier Annotations:' });
 
@@ -4379,9 +4382,9 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
       await frames(page);
       const shown = await paperState(page);
       expect(shown.fits, level).toBe(fits);
-      // The gutters' own colour on both sides, then exactly the shadows the paper has without it
+      // The gutters' own colour on both sides, and nothing else: the group carries the frame
       const colour = shown.gutterColour!;
-      expect(shown.boxShadow, level).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px, ${plain}`);
+      expect(shown.boxShadow, level).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
       // A box-shadow is no layout: the same boxes and scroll geometry without the bleed
       await setBleed(page, false);
       await frames(page);
@@ -4398,6 +4401,289 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
     const narrow = await paperState(page);
     expect(narrow.rects[1]).toEqual([0, 0, 0, 0]);
     expect(narrow.boxShadow).toBe(plain);
+  });
+});
+
+/*
+ * UI-15, Part B: the viewer's frame around the whole numeral group. While the annotation gutters
+ * are shown, their opaque backgrounds lay over the paper's sides, so the paper's own ring and
+ * shadow framed the paper's top and bottom only. The group (gutters and paper) now carries the
+ * ring and `shadow-sm`, at rest; the paper keeps only its bleed. While a zoom animates, the group
+ * (never animated) shows no frame and the paper its own, drawn moving with it. Below 31rem, and
+ * without annotations, the paper's own frame is as it always was. Checked on computed styles and,
+ * for the frame's continuity around the gutters, on rendered pixels.
+ */
+test.describe('numeral group frame around the annotation gutters (UI-15, Part B)', () => {
+  /** Chooses the 15th of the calendar's month in Date mode and waits for its numeral */
+  async function showDate(page: Page) {
+    await page.getByRole('radio', { name: 'Date' }).check();
+    await page.getByLabel('Date input').click();
+    await page.getByRole('gridcell', { name: /^Choose .* 15th, \d{4}$/ }).first().click();
+    await expect(page.getByRole('img', { name: /^Mayan numerals for day 15/ })).toBeVisible();
+  }
+
+  async function showAnnotated(page: Page, width: number, mode: 'number' | 'date' = 'number') {
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(() => localStorage.setItem('mayastack:showTierAnnotations', 'true'));
+    await page.reload();
+    if (mode === 'number') await showNumber(page, '3047620');
+    else await showDate(page);
+    const viewer = page.getByRole('group', { name: 'Numeral viewer' });
+    await viewer.scrollIntoViewIfNeeded();
+    await expect(page.locator('[data-numeral-annotations]')).toHaveCount(2);
+    return viewer;
+  }
+
+  const annotationSwitch = (page: Page) => page.getByRole('switch', { name: 'Show Tier Annotations:' });
+
+  const frames = (page: Page) =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  /** The group's and the paper's computed frames, every box involved, and the scroll geometry */
+  const frameState = (page: Page) =>
+    page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('[data-numeral-stage]')!;
+      const group = document.querySelector<HTMLElement>('[data-numeral-group]')!;
+      const paper = document.querySelector<HTMLElement>('[data-numeral-paper]')!;
+      const rect = (el: Element | null) => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return [b.left, b.top, b.width, b.height];
+      };
+      const start = document.querySelector('[data-numeral-annotations="start"]');
+      const end = document.querySelector('[data-numeral-annotations="end"]');
+      return {
+        zooming: stage.hasAttribute('data-zooming'),
+        group: getComputedStyle(group).boxShadow,
+        paper: getComputedStyle(paper).boxShadow,
+        gutterColour: start ? getComputedStyle(start).backgroundColor : null,
+        displays: [start, end].map((g) => (g ? getComputedStyle(g).display : null)),
+        rects: {
+          group: rect(group),
+          paper: rect(paper),
+          image: rect(document.querySelector('[data-numeral-image]')),
+          start: rect(start),
+          end: rect(end),
+          content: rect(document.querySelector('[data-numeral-stage-content]')),
+        },
+        scroll: [stage.scrollWidth, stage.scrollHeight, stage.clientWidth, stage.clientHeight, stage.scrollLeft, stage.scrollTop],
+        fits: stage.scrollWidth <= stage.clientWidth,
+      };
+    });
+
+  /**
+   * How far the pixels just outside each of the group's drawn edges depart from the stage's
+   * `canvas`, as rendered: for every position along an edge (its corners excepted, and only the
+   * part inside the stage's visible area), the larger departure (largest channel difference, 0 to
+   * 255) of the two device-pixel lines wholly outside the group's box, where its ring lies; then
+   * the smallest of these along the edge. A frame continuous along the whole edge departs
+   * everywhere; one missing anywhere along it (e.g. beside the gutters) departs nowhere there.
+   */
+  async function edgeDepartures(page: Page) {
+    const { box, view, canvas } = await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('[data-numeral-stage]')!;
+      const g = document.querySelector('[data-numeral-group]')!.getBoundingClientRect();
+      const s = stage.getBoundingClientRect();
+      const left = s.left + stage.clientLeft;
+      const top = s.top + stage.clientTop;
+      return {
+        box: { left: g.left, top: g.top, right: g.right, bottom: g.bottom },
+        view: { left, top, right: left + stage.clientWidth, bottom: top + stage.clientHeight },
+        canvas: getComputedStyle(stage).backgroundColor.match(/[\d.]+/g)!.slice(0, 3).map(Number),
+      };
+    });
+    const clip = { x: Math.floor(view.left), y: Math.floor(view.top) };
+    const png = await page.screenshot({
+      clip: { ...clip, width: Math.ceil(view.right) - clip.x, height: Math.ceil(view.bottom) - clip.y },
+    });
+    return page.evaluate(
+      async ({ data, canvas, box, view, clip }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [image.width, image.height];
+        const context = c.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, image.width, image.height).data;
+        const departure = (x: number, y: number) => {
+          if (x < 0 || y < 0 || x >= image.width || y >= image.height) return -1;
+          const k = 4 * (y * image.width + x);
+          return Math.max(...[0, 1, 2].map((ch) => Math.abs(pixels[k + ch] - canvas[ch])));
+        };
+        // In the screenshot's pixels (device scale 1); the lines wholly outside the box
+        const L = box.left - clip.x, R = box.right - clip.x, T = box.top - clip.y, B = box.bottom - clip.y;
+        const outside = { left: Math.floor(L - 1), right: Math.ceil(R), top: Math.floor(T - 1), bottom: Math.ceil(B) };
+        // Along each edge, within the stage's visible area, 4 px clear of the corners
+        const across = [Math.ceil(Math.max(L, view.left - clip.x)) + 4, Math.floor(Math.min(R, view.right - clip.x)) - 4];
+        const down = [Math.ceil(Math.max(T, view.top - clip.y)) + 4, Math.floor(Math.min(B, view.bottom - clip.y)) - 4];
+        const along = (from: number, to: number, at: (i: number) => number) => {
+          let least = Infinity;
+          for (let i = from; i <= to; i++) least = Math.min(least, at(i));
+          return from <= to ? least : null;
+        };
+        return {
+          left: along(down[0], down[1], (y) => Math.max(departure(outside.left, y), departure(outside.left - 1, y))),
+          right: along(down[0], down[1], (y) => Math.max(departure(outside.right, y), departure(outside.right + 1, y))),
+          top: along(across[0], across[1], (x) => Math.max(departure(x, outside.top), departure(x, outside.top - 1))),
+          bottom: along(across[0], across[1], (x) => Math.max(departure(x, outside.bottom), departure(x, outside.bottom + 1))),
+        };
+      },
+      { data: png.toString('base64'), canvas, box, view, clip }
+    );
+  }
+
+  /** Every pixel just outside the edge departs at least this far from `canvas`: the ring is there */
+  const FRAMED = 8;
+
+  /** Hides the group's frame in the page only, to compare the layout with and without it */
+  const withoutGroupFrame = (page: Page) =>
+    page.addStyleTag({ content: '[data-numeral-group] { box-shadow: none !important; }' });
+
+  for (const mode of ['number', 'date'] as const) {
+    test(`frames the whole group, gutters included, with the paper's own frame dropped, at 100% (${mode})`, async ({ page }) => {
+      // The paper's frame without annotations, for comparison: ring (1 px, no blur) and `shadow-sm`
+      await showAnnotated(page, 1280, mode);
+      await annotationSwitch(page).click();
+      await expect(page.locator('[data-numeral-annotations]')).toHaveCount(0);
+      const plain = await frameState(page);
+      expect(plain.group).toBe('none');
+      expect(plain.paper).toMatch(/ 0px 0px 0px 1px/);
+      expect(plain.paper).toMatch(/ 0px 1px 3px 0px/);
+      expect(plain.paper).toMatch(/ 0px 1px 2px -1px/);
+      await annotationSwitch(page).click();
+      await expect(page.locator('[data-numeral-annotations]')).toHaveCount(2);
+      await frames(page);
+
+      const s = await frameState(page);
+      expect(s.fits).toBe(true);
+      expect(s.zooming).toBe(false);
+      // Both gutters shown, also Date mode's empty end gutter
+      expect(s.displays).toEqual(['flex', 'flex']);
+      // The group has exactly the paper's former frame; the paper only its bleed
+      expect(s.group).toBe(plain.paper);
+      const colour = s.gutterColour!;
+      expect(s.paper).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
+      // The group's box is the gutters' and the paper's together: start gutter, paper, end gutter
+      const [gl, gt, gw, gh] = s.rects.group!;
+      const [pl, pt, pw, ph] = s.rects.paper!;
+      const [sl, , sw] = s.rects.start!;
+      const [el, , ew] = s.rects.end!;
+      expect(Math.abs(sl - gl)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(el + ew - (gl + gw))).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(sl + sw - pl)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pl + pw - el)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pt - gt)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pt + ph - (gt + gh))).toBeLessThanOrEqual(0.5);
+
+      // Drawn, continuous along all four edges, beside and above the gutters too
+      const edges = await edgeDepartures(page);
+      for (const side of ['left', 'right', 'top', 'bottom'] as const) {
+        expect(edges[side], `${side}: ${JSON.stringify(edges)}`).toBeGreaterThan(FRAMED);
+      }
+
+      // A box-shadow is no layout: the same boxes and scroll geometry without the group's frame
+      await withoutGroupFrame(page);
+      await frames(page);
+      const bare = await frameState(page);
+      expect(bare.group).toBe('none');
+      expect(bare.rects).toEqual(s.rects);
+      expect(bare.scroll).toEqual(s.scroll);
+      // ...and then, the sides beside the gutters are unframed: what the group's frame adds
+      const bareEdges = await edgeDepartures(page);
+      expect(bareEdges.left, JSON.stringify(bareEdges)).toBeLessThanOrEqual(FRAMED);
+      expect(bareEdges.right, JSON.stringify(bareEdges)).toBeLessThanOrEqual(FRAMED);
+    });
+  }
+
+  test('keeps the group frame at 200%, overflowing sideways, with the top edge drawn across the visible stage', async ({ page }) => {
+    const viewer = await showAnnotated(page, 1280);
+    for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+    await expect(zoomLevel(page)).toHaveText(/^200%/);
+    await settleZoom(page);
+    await viewer.evaluate((el) => el.scrollTo({ left: Math.round((el.scrollWidth - el.clientWidth) / 2), top: 0, behavior: 'instant' }));
+    await frames(page);
+
+    const s = await frameState(page);
+    expect(s.fits).toBe(false);
+    expect(s.zooming).toBe(false);
+    expect(s.group).toMatch(/ 0px 0px 0px 1px/);
+    expect(s.group).toMatch(/ 0px 1px 3px 0px/);
+    const colour = s.gutterColour!;
+    expect(s.paper).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
+    // The top edge, across everything visible: above both gutters and the paper
+    const edges = await edgeDepartures(page);
+    expect(edges.top, JSON.stringify(edges)).toBeGreaterThan(FRAMED);
+
+    await withoutGroupFrame(page);
+    await frames(page);
+    const bare = await frameState(page);
+    expect(bare.rects).toEqual(s.rects);
+    expect(bare.scroll).toEqual(s.scroll);
+  });
+
+  test('hides the group frame while a zoom animates, the paper showing its own, and restores it once settled', async ({ page }) => {
+    await showAnnotated(page, 1600);
+    const settled = await frameState(page);
+    const colour = settled.gutterColour!;
+    const bleed = `${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`;
+
+    for (const [button, level] of [['Zoom in', '125%'], ['Zoom in', '150%'], ['Zoom out', '125%']] as const) {
+      await page.getByRole('button', { name: button }).click();
+      // Paused part-way (the paper's and both gutters' animations), so the state is the animation's
+      const animations = await page.evaluate(() => {
+        const all = ['[data-numeral-paper]', '[data-numeral-annotations="start"]', '[data-numeral-annotations="end"]'].flatMap((s) =>
+          document.querySelector(s)!.getAnimations()
+        );
+        for (const a of all) {
+          a.pause();
+          a.currentTime = 100;
+        }
+        return all.length;
+      });
+      expect(animations, `${level}: animated`).toBe(3);
+      await frames(page);
+      const during = await frameState(page);
+      expect(during.zooming, level).toBe(true);
+      expect(during.group, level).toBe('none');
+      // The bleed, then the paper's own ring and shadow, as before UI-15, Part B
+      expect(during.paper, level).toBe(`${bleed}, ${settled.group}`);
+
+      await page.evaluate(() => document.querySelector('[data-numeral-paper]')!.getAnimations().forEach((a) => a.finish()));
+      await settleZoom(page);
+      await expect(zoomLevel(page)).toHaveText(new RegExp(`^${level}`));
+      await frames(page);
+      const after = await frameState(page);
+      expect(after.zooming, level).toBe(false);
+      expect(after.group, level).toBe(settled.group);
+      expect(after.paper, level).toBe(bleed);
+    }
+  });
+
+  test('frames only the paper, as always, below 31rem and without annotations', async ({ page }) => {
+    await showAnnotated(page, 1280);
+    const framed = await frameState(page);
+
+    // Below 31rem the gutters are hidden although the annotations are on
+    await page.setViewportSize({ width: 540, height: 900 });
+    await frames(page);
+    const narrow = await frameState(page);
+    expect(narrow.displays).toEqual(['none', 'none']);
+    expect(narrow.group).toBe('none');
+    expect(narrow.paper).toBe(framed.group);
+
+    // Without annotations, at either width
+    for (const width of [540, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 540) {
+        await annotationSwitch(page).click();
+        await expect(page.locator('[data-numeral-annotations]')).toHaveCount(0);
+      }
+      await frames(page);
+      const plain = await frameState(page);
+      expect(plain.group, `${width}px`).toBe('none');
+      expect(plain.paper, `${width}px`).toBe(framed.group);
+    }
   });
 });
 
