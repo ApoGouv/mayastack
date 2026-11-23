@@ -1,0 +1,372 @@
+// @vitest-environment happy-dom
+import { useEffect } from 'react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DisplaySettingsProvider } from '@/context/DisplaySettingsContext';
+import type { DisplaySettingsContextType } from '@/context/DisplaySettingsContextTypes';
+import { useDisplaySettings } from '@/hooks/useDisplaySettings';
+import DisplaySettings from './DisplaySettings';
+
+// The keys and colours are written out here rather than imported, so a changed key, preset colour
+// or preset order fails these tests
+const BACKGROUND_COLOR_KEY = 'mayastack:backgroundColor';
+const GLYPH_COLOR_KEY = 'mayastack:glyphColor';
+
+const PRESETS = [
+  { name: 'Limestone', background: '{"r":250,"g":248,"b":245,"a":1}', glyph: '{"r":20,"g":23,"b":29,"a":1}' },
+  { name: 'Dark Stela', background: '{"r":29,"g":32,"b":38,"a":1}', glyph: '{"r":242,"g":202,"b":80,"a":1}' },
+  { name: 'Obsidian Basalt', background: '{"r":9,"g":11,"b":14,"a":1}', glyph: '{"r":232,"g":223,"b":209,"a":1}' },
+  { name: 'Weathered Limestone', background: '{"r":199,"g":188,"b":159,"a":1}', glyph: '{"r":16,"g":19,"b":25,"a":1}' },
+] as const;
+
+/** Each preset's colours as its tooltip and description write them, in the order of PRESETS */
+const PRESET_COLOURS = [
+  'Glyphs: #14171D Background: #FAF8F5',
+  'Glyphs: #F2CA50 Background: #1D2026',
+  'Glyphs: #E8DFD1 Background: #090B0E',
+  'Glyphs: #101319 Background: #C7BC9F',
+] as const;
+
+const NOTICE_TEXT = 'Your saved colours couldn’t be used, so the Limestone material has been restored.';
+
+/** Storage spies, restored one by one: vi.restoreAllMocks() does not restore happy-dom's storage */
+const storageSpies: { mockRestore: () => void }[] = [];
+
+beforeEach(() => {
+  localStorage.clear();
+  document.documentElement.className = '';
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  storageSpies.splice(0).forEach((spy) => spy.mockRestore());
+  localStorage.clear();
+});
+
+/** The settings, handed over after every render, for changes made from outside the panel */
+let settings: DisplaySettingsContextType;
+function SettingsProbe({ onSettings }: { onSettings: (latest: DisplaySettingsContextType) => void }) {
+  const latest = useDisplaySettings();
+  useEffect(() => {
+    onSettings(latest);
+  });
+  return null;
+}
+
+const renderPanel = () =>
+  render(
+    <DisplaySettingsProvider>
+      <SettingsProbe onSettings={(latest) => (settings = latest)} />
+      <DisplaySettings />
+    </DisplaySettingsProvider>
+  );
+
+const savePair = (background: string, glyph: string) => {
+  localStorage.setItem(BACKGROUND_COLOR_KEY, background);
+  localStorage.setItem(GLYPH_COLOR_KEY, glyph);
+};
+
+const materialGroup = () => screen.getByRole('group', { name: 'Material' });
+const radios = () => within(materialGroup()).getAllByRole<HTMLInputElement>('radio');
+const checkedNames = () => radios().filter((radio) => radio.checked).map((radio) => radio.labels?.[0]?.textContent);
+const customTile = () => document.querySelector<HTMLElement>('[data-material-tile="custom"]')!;
+const isCustomCurrent = () => customTile().hasAttribute('data-material-current');
+
+/** Records every write to storage, as [key, value], value null for a removal */
+function watchWrites() {
+  const writes: [string, string | null][] = [];
+  const setItem = localStorage.setItem.bind(localStorage);
+  const removeItem = localStorage.removeItem.bind(localStorage);
+  storageSpies.push(
+    vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      writes.push([key, value]);
+      setItem(key, value);
+    }),
+    vi.spyOn(localStorage, 'removeItem').mockImplementation((key: string) => {
+      writes.push([key, null]);
+      removeItem(key);
+    })
+  );
+  return writes;
+}
+
+describe('MaterialSelector (UI-15 S3)', () => {
+  it('offers exactly the four presets as native radios, in the approved order, in "Exported appearance"', () => {
+    renderPanel();
+    const exported = screen.getByRole('group', { name: 'Exported appearance' });
+    expect(exported.contains(materialGroup())).toBe(true);
+    expect(materialGroup().tagName).toBe('FIELDSET');
+    expect(radios().map((radio) => radio.tagName)).toEqual(['INPUT', 'INPUT', 'INPUT', 'INPUT']);
+    expect(radios().map((radio) => radio.labels?.[0]?.textContent)).toEqual(PRESETS.map((p) => p.name));
+    for (const { name } of PRESETS) expect(within(materialGroup()).getByRole('radio', { name })).not.toBeNull();
+    // One group: arrow keys move between these four only
+    expect(new Set(radios().map((radio) => radio.name)).size).toBe(1);
+    // Before the colour pickers, which stay in the panel
+    const picker = within(exported).getByRole('button', { name: 'Background color:' });
+    expect(materialGroup().compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows Custom as a status tile only: not a radio, not a button, never focusable', () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    const tile = customTile();
+    expect(tile.textContent).toContain('Custom');
+    expect(within(materialGroup()).queryByRole('radio', { name: /Custom/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Custom/ })).toBeNull();
+    for (const element of [tile, ...tile.querySelectorAll('*')]) {
+      expect(element.getAttribute('role')).toBeNull();
+      expect(element.hasAttribute('tabindex')).toBe(false);
+      expect(['INPUT', 'BUTTON', 'A'].includes(element.tagName)).toBe(false);
+    }
+    // happy-dom lets a plain div take focus from script, unlike a browser, so that Tab never
+    // reaches the tile is checked in the browser (e2e/numeral-viewport.e2e.ts)
+  });
+
+  it('selects Limestone when nothing is saved, and does not mark Custom', () => {
+    renderPanel();
+    expect(checkedNames()).toEqual(['Limestone']);
+    expect(isCustomCurrent()).toBe(false);
+    expect(customTile().textContent).toBe('Custom');
+  });
+
+  it.each(PRESETS)('selects $name for its saved pair', ({ name, background, glyph }) => {
+    savePair(background, glyph);
+    renderPanel();
+    expect(checkedNames()).toEqual([name]);
+    expect(isCustomCurrent()).toBe(false);
+    // The selected tile shows a check, besides its accent treatment, never colour alone
+    const tile = within(materialGroup()).getByRole('radio', { name }).closest('label')!;
+    expect(tile.querySelector('[data-material-check]')).not.toBeNull();
+    expect(materialGroup().querySelectorAll('[data-material-check]')).toHaveLength(1);
+  });
+
+  it('shows a saved pair that matches no preset as Custom, with no preset checked', () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    expect(checkedNames()).toEqual([]);
+    expect(isCustomCurrent()).toBe(true);
+    expect(customTile().querySelector('[data-material-check]')).not.toBeNull();
+    // Told to assistive technology in text, not only by the check
+    expect(customTile().querySelector('.sr-only')?.textContent).toBe(' (current material)');
+  });
+
+  it('shows a pair one channel away from a preset as Custom: matching is exact', () => {
+    // Obsidian Basalt's glyph #E8DFD1, with its blue one higher
+    savePair(PRESETS[2].background, '{"r":232,"g":223,"b":210,"a":1}');
+    renderPanel();
+    expect(checkedNames()).toEqual([]);
+    expect(isCustomCurrent()).toBe(true);
+  });
+
+  it('selecting a preset applies and saves both its colours, in the existing format with a:1', () => {
+    vi.useFakeTimers();
+    renderPanel();
+    fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Weathered Limestone' }));
+    expect(checkedNames()).toEqual(['Weathered Limestone']);
+    expect(settings.backgroundColor).toEqual({ r: 199, g: 188, b: 159, a: 1 });
+    expect(settings.glyphColor).toEqual({ r: 16, g: 19, b: 25, a: 1 });
+
+    act(() => vi.advanceTimersByTime(300));
+    expect(localStorage.getItem(BACKGROUND_COLOR_KEY)).toBe(PRESETS[3].background);
+    expect(localStorage.getItem(GLYPH_COLOR_KEY)).toBe(PRESETS[3].glyph);
+
+    // And back from a preset to another
+    fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Dark Stela' }));
+    act(() => vi.advanceTimersByTime(300));
+    expect(checkedNames()).toEqual(['Dark Stela']);
+    expect(localStorage.getItem(BACKGROUND_COLOR_KEY)).toBe(PRESETS[1].background);
+    expect(localStorage.getItem(GLYPH_COLOR_KEY)).toBe(PRESETS[1].glyph);
+  });
+
+  it('becomes Custom when one colour is changed to match no preset, and a preset can be chosen again', () => {
+    renderPanel();
+    act(() => settings.setBackgroundColor({ r: 255, g: 255, b: 255, a: 1 }));
+    expect(checkedNames()).toEqual([]);
+    expect(isCustomCurrent()).toBe(true);
+
+    fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Limestone' }));
+    expect(checkedNames()).toEqual(['Limestone']);
+    expect(isCustomCurrent()).toBe(false);
+  });
+
+  it('shows translucent runtime colours as Custom, without throwing', () => {
+    renderPanel();
+    // Limestone's own background, translucent: never read as Limestone
+    expect(() => act(() => settings.setBackgroundColor({ r: 250, g: 248, b: 245, a: 0.5 }))).not.toThrow();
+    expect(checkedNames()).toEqual([]);
+    expect(isCustomCurrent()).toBe(true);
+  });
+
+  it('keeps the selection, and writes no colour, when the theme changes', () => {
+    savePair(PRESETS[1].background, PRESETS[1].glyph);
+    renderPanel();
+    const writes = watchWrites();
+    for (const theme of ['dark', 'light', 'system'] as const) {
+      act(() => settings.setTheme(theme));
+      expect(checkedNames()).toEqual(['Dark Stela']);
+    }
+    expect(settings.backgroundColor).toEqual({ r: 29, g: 32, b: 38, a: 1 });
+    expect(writes.filter(([key]) => key === BACKGROUND_COLOR_KEY || key === GLYPH_COLOR_KEY)).toEqual([]);
+    expect(localStorage.getItem(BACKGROUND_COLOR_KEY)).toBe(PRESETS[1].background);
+    expect(localStorage.getItem(GLYPH_COLOR_KEY)).toBe(PRESETS[1].glyph);
+  });
+
+  it('selects Limestone, beside the recovery notice, when the saved pair is unsupported', () => {
+    savePair('{"r":10,"g":20,"b":30,"a":0.5}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    expect(screen.getByRole('status').textContent).toBe(NOTICE_TEXT);
+    expect(checkedNames()).toEqual(['Limestone']);
+    expect(isCustomCurrent()).toBe(false);
+  });
+});
+
+describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
+  const radio = (name: string) => within(materialGroup()).getByRole<HTMLInputElement>('radio', { name });
+  const tileOf = (name: string) => radio(name).closest('label')!;
+  /** The tooltip's two lines, joined as a screen reader hears them */
+  const tooltipText = (tooltip: HTMLElement) =>
+    [...tooltip.querySelectorAll('[data-material-colour]')].map((line) => line.textContent).join(' ');
+
+  it.each(PRESETS.map((p, index) => [p.name, PRESET_COLOURS[index]] as const))(
+    'describes %s’s radio by its exact colours, keeping its name the preset’s alone',
+    (name, colours) => {
+      renderPanel();
+      // Both matched in full, as computed for assistive technology
+      const input = within(materialGroup()).getByRole<HTMLInputElement>('radio', { name, description: colours });
+      // Present while no tooltip is open, and outside the label, so not part of the name
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      const description = document.getElementById(input.getAttribute('aria-describedby')!)!;
+      expect(description.closest('label')).toBeNull();
+      expect(description.className).toBe('sr-only');
+      expect(materialGroup().contains(description)).toBe(true);
+    }
+  );
+
+  // Each preset's colours as #rrggbb, glyph then background, written out here, in the order of PRESETS
+  const PRESET_HEX = [
+    ['#14171D', '#FAF8F5'],
+    ['#F2CA50', '#1D2026'],
+    ['#E8DFD1', '#090B0E'],
+    ['#101319', '#C7BC9F'],
+  ] as const;
+  /** #RRGGBB as the rgb() a browser reports for it */
+  const rgb = (hex: string) =>
+    `rgb(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`;
+
+  it.each(PRESETS.map((p, index) => [p.name, index] as const))(
+    'shows a decorative swatch of each of %s’s colours before its value in the tooltip',
+    async (name, index) => {
+      renderPanel();
+      fireEvent.mouseEnter(tileOf(name));
+      await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip'))).toBe(PRESET_COLOURS[index]));
+      const tooltip = screen.getByRole('tooltip');
+      const lines = [...tooltip.querySelectorAll<HTMLElement>('[data-material-colour]')];
+      // Glyphs first, as in the tile's swatch, whose glyph triangle is the upper left
+      expect(lines.map((line) => line.getAttribute('data-material-colour'))).toEqual(['glyph', 'background']);
+      lines.forEach((line, part) => {
+        // One swatch per line, first, in that colour exactly
+        const swatches = line.querySelectorAll<HTMLElement>('[data-material-colour-swatch]');
+        expect(swatches).toHaveLength(1);
+        expect(line.firstElementChild).toBe(swatches[0]);
+        expect([rgb(PRESET_HEX[index][part]), PRESET_HEX[index][part].toLowerCase()]).toContain(
+          swatches[0].style.backgroundColor.toLowerCase()
+        );
+        // Decorative: hidden from assistive technology, with no text of its own
+        expect(swatches[0].getAttribute('aria-hidden')).toBe('true');
+        expect(swatches[0].textContent).toBe('');
+      });
+      // The radio's name and description are unchanged by the swatches
+      expect(within(materialGroup()).getByRole('radio', { name, description: PRESET_COLOURS[index] })).not.toBeNull();
+    }
+  );
+
+  it('opens the tooltip with the focused preset’s colours on keyboard focus, and closes it with Escape', async () => {
+    renderPanel();
+    act(() => radio('Obsidian Basalt').focus());
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltipText(tooltip)).toBe(PRESET_COLOURS[2]);
+    // Its anchor is the tile, which the focused radio is inside
+    await vi.waitFor(() => expect(tileOf('Obsidian Basalt').getAttribute('aria-describedby')).toBe(tooltip.id));
+
+    // Focus moving to another preset moves the tooltip with it
+    act(() => radio('Dark Stela').focus());
+    await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip'))).toBe(PRESET_COLOURS[1]));
+
+    fireEvent.keyDown(radio('Dark Stela'), { key: 'Escape' });
+    await vi.waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+    // Escape closes only the tooltip: focus and the selection stay
+    expect(document.activeElement).toBe(radio('Dark Stela'));
+    expect(checkedNames()).toEqual(['Limestone']);
+  });
+
+  it('always shows the latest focused or hovered preset, however fast focus and the pointer move', async () => {
+    // react-tooltip's own listeners ignored a change within 50 ms of the previous one, leaving the
+    // previous preset's colours beside the focused one
+    renderPanel();
+    act(() => {
+      radio('Limestone').focus();
+      radio('Dark Stela').focus();
+      radio('Obsidian Basalt').focus();
+    });
+    await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip'))).toBe(PRESET_COLOURS[2]));
+    await vi.waitFor(() => expect(tileOf('Obsidian Basalt').getAttribute('aria-describedby')).toBe(screen.getByRole('tooltip').id));
+
+    // The pointer: the latest tile entered wins over focus; leaving it shows the focused one again
+    act(() => {
+      fireEvent.mouseEnter(tileOf('Limestone'));
+      fireEvent.mouseLeave(tileOf('Limestone'));
+      fireEvent.mouseEnter(tileOf('Weathered Limestone'));
+    });
+    await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip'))).toBe(PRESET_COLOURS[3]));
+    fireEvent.mouseLeave(tileOf('Weathered Limestone'));
+    await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip'))).toBe(PRESET_COLOURS[2]));
+
+    // With neither, it closes
+    act(() => radio('Obsidian Basalt').blur());
+    await vi.waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
+  });
+
+  it('opens the tooltip with the hovered preset’s colours on hover', async () => {
+    renderPanel();
+    for (const [index, { name }] of PRESETS.entries()) {
+      fireEvent.mouseEnter(tileOf(name));
+      await vi.waitFor(() => expect(tooltipText(screen.getByRole('tooltip')), name).toBe(PRESET_COLOURS[index]));
+      fireEvent.mouseLeave(tileOf(name));
+    }
+  });
+
+  it('still selects a preset when its tile is clicked while its tooltip is open', async () => {
+    renderPanel();
+    fireEvent.mouseEnter(tileOf('Weathered Limestone'));
+    await screen.findByRole('tooltip');
+    fireEvent.click(tileOf('Weathered Limestone'));
+    expect(checkedNames()).toEqual(['Weathered Limestone']);
+    expect(settings.backgroundColor).toEqual({ r: 199, g: 188, b: 159, a: 1 });
+    // Not clickable: it never takes the pointer from the tiles
+    expect(screen.getByRole('tooltip').className).not.toMatch(/clickable/);
+  });
+
+  it('gives the Custom tile no tooltip and no description: it stays a status tile only', async () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    const tile = customTile();
+    for (const element of [tile, ...tile.querySelectorAll('*')]) {
+      expect(element.hasAttribute('data-tooltip-id')).toBe(false);
+      expect(element.hasAttribute('aria-describedby')).toBe(false);
+      expect(element.hasAttribute('tabindex')).toBe(false);
+    }
+    fireEvent.mouseEnter(tile);
+    fireEvent.mouseOver(tile);
+    // Give a tooltip time to open, if one wrongly would
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    // The four presets, and only they, are tooltip anchors
+    expect([...materialGroup().querySelectorAll('[data-tooltip-id]')].map((el) => el.getAttribute('data-material-tile'))).toEqual([
+      'limestone',
+      'dark-stela',
+      'obsidian-basalt',
+      'weathered-limestone',
+    ]);
+  });
+});

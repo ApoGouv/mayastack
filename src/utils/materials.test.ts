@@ -8,6 +8,7 @@ import {
   CUSTOM_MIN_CONTRAST,
   findMaterialPreset,
   formatContrastRatio,
+  formatHexColor,
   isMaterial,
   LIMESTONE,
   MATERIAL_PRESETS,
@@ -78,6 +79,26 @@ describe('MATERIAL_PRESETS', () => {
       expect(ratio, p.id).toBeGreaterThanOrEqual(PRESET_MIN_CONTRAST);
       expect(meetsContrast(ratio, PRESET_MIN_CONTRAST), p.id).toBe(true);
       expect(formatContrastRatio(ratio), p.id).toBe(APPROVED[index][4]);
+    }
+  });
+});
+
+describe('formatHexColor', () => {
+  it('writes each preset colour as its approved uppercase six-digit hex', () => {
+    expect(MATERIAL_PRESETS.map((p) => [p.id, formatHexColor(p.background), formatHexColor(p.glyph)])).toEqual(
+      APPROVED.map(([id, , background, glyph]) => [id, background, glyph])
+    );
+  });
+
+  it('zero-pads every channel, as in Obsidian Basalt’s background', () => {
+    expect(formatHexColor({ r: 9, g: 11, b: 14 })).toBe('#090B0E');
+    expect(formatHexColor({ r: 0, g: 0, b: 0 })).toBe('#000000');
+    expect(formatHexColor({ r: 255, g: 255, b: 255 })).toBe('#FFFFFF');
+  });
+
+  it('rejects a channel it would otherwise have to clamp or round', () => {
+    for (const color of [{ r: 256, g: 0, b: 0 }, { r: -1, g: 0, b: 0 }, { r: 0, g: 1.5, b: 0 }, { r: 0, g: 0, b: NaN }]) {
+      expect(() => formatHexColor(color), JSON.stringify(color)).toThrow(RangeError);
     }
   });
 });

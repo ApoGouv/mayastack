@@ -2,6 +2,7 @@ import { useId, useRef, type MouseEvent } from "react";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import ColorPicker from "@components/inputs/ColorPicker";
 import ToggleSwitch from "@/components/inputs/ToggleSwitch";
+import MaterialSelector from "@components/MaterialSelector";
 import { Close } from "@components/icons/Close";
 
 export default function DisplaySettings() {
@@ -58,6 +59,7 @@ export default function DisplaySettings() {
       {/* What the exported SVG and PNG show */}
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium text-fg-muted">Exported appearance</legend>
+        <MaterialSelector />
         <div className="flex flex-wrap items-center gap-4">
           <ColorPicker
             id="background-color-picker-button"

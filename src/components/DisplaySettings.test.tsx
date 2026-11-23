@@ -77,8 +77,10 @@ describe('DisplaySettings unsupported material notice (UI-15 S2)', () => {
 
     const status = within(panel()).getByRole('status');
     expect(status.textContent).toBe(NOTICE_TEXT);
-    // Before the panel's controls, which stay available: the notice blocks nothing
-    const firstControl = within(panel()).getByRole('button', { name: 'Background color:' });
+    // Before the panel's controls, which stay available: the notice blocks nothing. The first
+    // control is the material selector's first preset (UI-15 S3)
+    const firstControl = within(panel()).getAllByRole('radio')[0];
+    expect(firstControl).toBe(within(panel()).getByRole('radio', { name: 'Limestone' }));
     expect(status.compareDocumentPosition(firstControl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(dismissButton()!.getAttribute('type')).toBe('button');
   });

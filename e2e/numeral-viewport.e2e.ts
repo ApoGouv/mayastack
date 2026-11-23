@@ -1647,9 +1647,11 @@ test.describe('browser storage', () => {
     await expect(panel).toBeFocused();
     // Shown with the shared focus ring, as keyboard focus
     expect(await panel.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
-    // From the panel, Tab goes on to its first control
+    // From the panel, Tab goes on to its first control: the material selector's checked preset,
+    // Limestone after the recovery (UI-15 S3)
     await page.keyboard.press('Tab');
-    await expect(panel.getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
+    await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeFocused();
+    await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeChecked();
   });
 
   test('saves colours chosen with the picker once they settle, or at once when the page is left', async ({ page }) => {
@@ -1691,6 +1693,285 @@ test.describe('browser storage', () => {
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
     expect(exported).toContain(`fill="${chosen.background}"`);
     expect(exported).toContain(`style="color: ${chosen.glyph};"`);
+  });
+});
+
+test.describe('material selector (UI-15 S3)', () => {
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material' });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  // A tile is the preset's label: users click it, as the radio itself is visually hidden
+  const tileFor = (page: Page, id: string) => materialGroup(page).locator(`[data-material-tile="${id}"]`);
+  const customTile = (page: Page) => tileFor(page, 'custom');
+  const checkedPresets = (page: Page) =>
+    materialGroup(page).getByRole('radio').evaluateAll((radios) =>
+      radios.filter((radio) => (radio as HTMLInputElement).checked).map((radio) => (radio as HTMLInputElement).value)
+    );
+  const renderedColours = (page: Page) =>
+    page.locator('svg.mep-svg').evaluate((svg) => ({
+      glyph: (svg as SVGSVGElement).style.color,
+      background: svg.querySelector('rect')!.getAttribute('fill'),
+    }));
+  const saved = (page: Page) =>
+    page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
+  const LIMESTONE_COLOURS = { glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' };
+  const DARK_STELA_COLOURS = { glyph: 'rgb(242, 202, 80)', background: 'rgba(29, 32, 38, 1)' };
+  const DARK_STELA_SAVED = ['{"r":29,"g":32,"b":38,"a":1}', '{"r":242,"g":202,"b":80,"a":1}'];
+
+  async function chooseTheme(page: Page, name: 'Light' | 'Dark') {
+    await page.getByRole('button', { name: /^Theme selector/ }).click();
+    await page.getByRole('menuitem', { name }).click();
+    await expect(page.locator('html')).toHaveClass(name === 'Dark' ? /\bdark\b/ : /\blight\b/);
+  }
+
+  test('moves between the presets with the arrow keys, applying each, and Tab never stops on Custom', async ({ page }) => {
+    await expect(preset(page, 'Limestone')).toBeChecked();
+    expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
+
+    // Tab enters the group at the checked preset, shown with the shared focus outline on its tile
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(preset(page, 'Limestone')).toBeFocused();
+    const limestoneTile = materialGroup(page).locator('[data-material-tile="limestone"]');
+    expect(await limestoneTile.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+
+    // An arrow key selects the next preset and applies both its colours at once
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect.poll(() => renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+    // The focus outline follows focus, separate from the selection's ring
+    expect(await limestoneTile.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+
+    // Past the last preset the arrows wrap to the first, never reaching Custom
+    for (const value of ['obsidian-basalt', 'weathered-limestone', 'limestone']) {
+      await page.keyboard.press('ArrowRight');
+      expect(await checkedPresets(page)).toEqual([value]);
+    }
+    await page.keyboard.press('ArrowLeft');
+    expect(await checkedPresets(page)).toEqual(['weathered-limestone']);
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+
+    // Tab leaves the group for the colour pickers, passing over the Custom tile
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
+  });
+
+  test('saves the chosen preset in the existing format and keeps it selected after a reload', async ({ page }) => {
+    await tileFor(page, 'dark-stela').click();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect.poll(() => saved(page)).toEqual(DARK_STELA_SAVED);
+    await page.reload();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    expect(await renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+  });
+
+  test('shows Custom, with no preset checked, once a colour picker changes the pair', async ({ page }) => {
+    await page.getByRole('button', { name: 'Background color:' }).click();
+    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
+    await page.keyboard.press('Escape');
+
+    expect(await checkedPresets(page)).toEqual([]);
+    await expect(customTile(page)).toHaveAttribute('data-material-current', 'true');
+    await expect(customTile(page).locator('[data-material-check]')).toBeVisible();
+    await expect(customTile(page)).toContainText('Custom (current material)');
+    // Choosing a preset again replaces the custom pair
+    await tileFor(page, 'limestone').click();
+    await expect(preset(page, 'Limestone')).toBeChecked();
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+    expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
+  });
+
+  test('keeps the material, its colours and its saved values when the theme changes', async ({ page }) => {
+    await tileFor(page, 'dark-stela').click();
+    await expect.poll(() => saved(page)).toEqual(DARK_STELA_SAVED);
+
+    for (const theme of ['Dark', 'Light', 'Dark'] as const) {
+      await chooseTheme(page, theme);
+      await expect(preset(page, 'Dark Stela')).toBeChecked();
+      expect(await renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+      expect(await saved(page)).toEqual(DARK_STELA_SAVED);
+    }
+    // The tiles show the materials' own colours, the same in both themes
+    const swatch = materialGroup(page).locator('[data-material-tile="dark-stela"] [data-material-swatch]');
+    const darkImage = await swatch.evaluate((el) => getComputedStyle(el).backgroundImage);
+    await chooseTheme(page, 'Light');
+    expect(await swatch.evaluate((el) => getComputedStyle(el).backgroundImage)).toBe(darkImage);
+    expect(darkImage).toContain('rgb(242, 202, 80)');
+    expect(darkImage).toContain('rgb(29, 32, 38)');
+  });
+
+  test('fits all five tiles inside the settings panel at 320 px, without horizontal overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await materialGroup(page).scrollIntoViewIfNeeded();
+    const panelBox = (await settingsPanel(page).boundingBox())!;
+    const tiles = materialGroup(page).locator('[data-material-tile]');
+    await expect(tiles).toHaveCount(5);
+    for (const tile of await tiles.all()) {
+      await expect(tile).toBeVisible();
+      const box = (await tile.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(panelBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  for (const theme of ['Light', 'Dark'] as const) {
+    test(`shows a preset's exact colours in a tooltip on hover, in inverse colours, in the ${theme} theme`, async ({ page }) => {
+      await chooseTheme(page, theme);
+      const tooltip = page.getByRole('tooltip');
+      await tileFor(page, 'obsidian-basalt').hover();
+      await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+      // Two labelled lines, the first above the second: Glyphs, then Background, as in the tile
+      const lines = tooltip.locator('[data-material-colour]');
+      await expect(lines).toHaveText(['Glyphs: #E8DFD1', 'Background: #090B0E']);
+      expect((await lines.nth(0).boundingBox())!.y).toBeLessThan((await lines.nth(1).boundingBox())!.y);
+      // Each line starts with a small rounded square of its colour, outlined, hidden from
+      // assistive technology, before its text, both lines' swatches in one column
+      const swatches = await lines.evaluateAll((els) =>
+        els.map((line) => {
+          const swatch = line.querySelector<HTMLElement>('[data-material-colour-swatch]')!;
+          const s = getComputedStyle(swatch);
+          const box = swatch.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(line);
+          text.setStartAfter(swatch);
+          return {
+            first: line.firstElementChild === swatch,
+            hidden: swatch.getAttribute('aria-hidden'),
+            colour: s.backgroundColor,
+            radius: s.borderTopLeftRadius,
+            border: [s.borderTopWidth, s.borderTopStyle],
+            size: [box.width, box.height],
+            left: box.left,
+            gap: text.getBoundingClientRect().left - box.right,
+            centred: Math.abs(box.top + box.height / 2 - (line.getBoundingClientRect().top + line.getBoundingClientRect().height / 2)),
+          };
+        })
+      );
+      expect(swatches.map((s) => s.colour)).toEqual(['rgb(232, 223, 209)', 'rgb(9, 11, 14)']);
+      for (const s of swatches) {
+        expect(s.first).toBe(true);
+        expect(s.hidden).toBe('true');
+        expect(s.size).toEqual([10, 10]);
+        expect(s.radius).toBe('2px');
+        expect(s.border).toEqual(['1px', 'solid']);
+        expect(s.gap).toBeCloseTo(6, 0);
+        expect(s.centred).toBeLessThanOrEqual(1);
+      }
+      expect(swatches[0].left).toBe(swatches[1].left);
+      // Above the tile
+      expect((await tooltip.boundingBox())!.y + (await tooltip.boundingBox())!.height).toBeLessThanOrEqual(
+        (await tileFor(page, 'obsidian-basalt').boundingBox())!.y
+      );
+      // Inverse colours, legible in either theme
+      const colours = await tooltip.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+      expect(colours[0]).not.toBe(colours[1]);
+      // Hovering shows, it does not select
+      expect(await checkedPresets(page)).toEqual(['limestone']);
+
+      await tileFor(page, 'dark-stela').hover();
+      await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+      // Clicking through the tooltip's neighbourhood still selects: it never takes the pointer
+      await tileFor(page, 'dark-stela').click();
+      await expect(preset(page, 'Dark Stela')).toBeChecked();
+
+      await page.mouse.move(0, 0);
+      await expect(tooltip).toHaveCount(0);
+      // The Custom tile has none
+      await customTile(page).hover();
+      await page.waitForTimeout(200);
+      await expect(tooltip).toHaveCount(0);
+    });
+  }
+
+  test('shows the focused preset’s colours on keyboard focus, follows the arrow keys, and closes with Escape', async ({ page }) => {
+    const tooltip = page.getByRole('tooltip');
+    // Tab follows the panel's focus at once: the tooltip still opens (react-tooltip's own focus
+    // handling dropped a focus change within 50 ms of the previous one)
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(preset(page, 'Limestone')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #14171D Background: #FAF8F5');
+    // The radio is described by the same colours, whether or not the tooltip is open
+    await expect(preset(page, 'Limestone')).toHaveAccessibleDescription('Glyphs: #14171D Background: #FAF8F5');
+    await expect(preset(page, 'Limestone')).toHaveAccessibleName('Limestone');
+
+    // The arrow keys still move and select, and the tooltip follows focus
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    // The focus outline is still on the focused tile
+    expect(await tileFor(page, 'dark-stela').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+
+    // Escape closes the tooltip only: focus and the selection stay, and the arrows still work
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toHaveAccessibleDescription('Glyphs: #F2CA50 Background: #1D2026');
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Obsidian Basalt')).toBeChecked();
+    await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+
+    // Keys pressed in quick succession: the tooltip shows the preset finally focused, never an
+    // earlier one (react-tooltip's own listeners dropped changes within 50 ms of each other)
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await expect(preset(page, 'Weathered Limestone')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #101319 Background: #C7BC9F');
+
+    // Tab leaves the group for the colour pickers, closing the tooltip
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  test('keeps every preset’s tooltip inside the screen at 320 px', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await materialGroup(page).scrollIntoViewIfNeeded();
+    const tooltip = page.getByRole('tooltip');
+    for (const [id, text] of [
+      ['limestone', 'Glyphs: #14171D Background: #FAF8F5'],
+      ['dark-stela', 'Glyphs: #F2CA50 Background: #1D2026'],
+      ['obsidian-basalt', 'Glyphs: #E8DFD1 Background: #090B0E'],
+      ['weathered-limestone', 'Glyphs: #101319 Background: #C7BC9F'],
+    ] as const) {
+      await tileFor(page, id).hover();
+      await expect(tooltip).toHaveText(text);
+      // Wait for it to be placed, then check it lies fully on screen
+      await expect.poll(async () => {
+        const box = (await tooltip.boundingBox())!;
+        return box.x >= 0 && box.y >= 0 && box.x + box.width <= 320 && box.y + box.height <= 640;
+      }, id).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test('keeps the selection perceivable in forced-colours mode', async ({ page }) => {
+    await page.emulateMedia({ forcedColors: 'active' });
+    await tileFor(page, 'dark-stela').click();
+    const tile = (id: string) => materialGroup(page).locator(`[data-material-tile="${id}"]`);
+    const border = (id: string) => tile(id).evaluate((el) => getComputedStyle(el).borderTopColor);
+
+    // The selected tile's border takes the system highlight, unlike the others; its check stays
+    expect(await border('dark-stela')).not.toBe(await border('limestone'));
+    expect(await border('dark-stela')).not.toBe(await border('custom'));
+    await expect(tile('dark-stela').locator('[data-material-check]')).toBeVisible();
+    await expect(tile('limestone').locator('[data-material-check]')).toHaveCount(0);
+    // The swatches keep the materials' own colours
+    expect(await tile('dark-stela').locator('[data-material-swatch]').evaluate((el) => getComputedStyle(el).backgroundImage))
+      .toContain('rgb(242, 202, 80)');
+    // Keyboard focus still shows its outline
+    await preset(page, 'Dark Stela').focus();
+    await page.keyboard.press('ArrowRight');
+    expect(await tile('obsidian-basalt').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
   });
 });
 

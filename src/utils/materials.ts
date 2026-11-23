@@ -86,6 +86,19 @@ const assertOpaqueColor = (value: unknown): RgbColor => {
   return value;
 };
 
+/**
+ * An opaque colour as uppercase six-digit hex with a leading `#`, each channel zero-padded: e.g.
+ * `#090B0E`. Only for display: what is saved stays the JSON RGBA format.
+ *
+ * @throws RangeError for a channel that is not a whole number from 0 to 255: never clamped or
+ * rounded into a different colour
+ */
+export function formatHexColor(color: RgbColor): string {
+  const { r, g, b } = color;
+  if (!isChannel(r) || !isChannel(g) || !isChannel(b)) throw new RangeError(`Invalid colour: ${JSON.stringify(color)}`);
+  return `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
 const sameColor = (a: RgbColor, b: RgbColor) => a.r === b.r && a.g === b.g && a.b === b.b;
 
 /**
