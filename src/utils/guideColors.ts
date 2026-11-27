@@ -69,8 +69,9 @@ function assertRgba(color: RgbaColor, name: string): void {
   if (!isAlpha(color.a)) throw new RangeError(`Invalid ${name}: ${JSON.stringify(color)}`);
 }
 
-// One sRGB channel (0 to 255) as linear light (0 to 1)
-const linear = (channel: number) => {
+// One sRGB channel (0 to 255) as linear light (0 to 1). Exported for the material colour
+// adjustment (contrastRegions.ts), which must use exactly this definition
+export const linear = (channel: number) => {
   const c = channel / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
 };
