@@ -20,7 +20,8 @@ import TierAnnotations from '@components/TierAnnotations';
 import TierOrientation from '@components/TierOrientation';
 import GlyphKey from '@components/GlyphKey';
 import { useDisplaySettings } from '@/hooks/useDisplaySettings';
-import { getNumeralSize, getTierCount, type NumeralLayout } from '@utils/tierGuides';
+import { getNumeralSize, getTierCount } from '@utils/tierGuides';
+import { NUMERAL_LAYOUTS } from '@constants/numeralLayouts';
 import { getTierAnnotationRows } from '@utils/tierAnnotations';
 import { getAnnotationLabelColors, getGuideColors, VIEWER_BACKDROP } from '@utils/guideColors';
 import { rgbaToCss } from '@utils/colors';
@@ -39,12 +40,6 @@ type MayanRenderData = {
 
 /** Longer numbers are described by their length rather than read out in full */
 const MAX_DIGITS_IN_LABEL = 30;
-
-/** The numeral's layout in each mode, shared by the renderer and the tier guides over it */
-const NUMERAL_LAYOUTS: Record<RenderMode, NumeralLayout> = {
-  number: { heightPerGlyphStack: 80, widthPerGroup: 350, spacing: 25 },
-  date: { heightPerGlyphStack: 80, widthPerGroup: 100, spacing: 25 },
-};
 
 /**
  * HomeView is the main input view of the app.
