@@ -14,6 +14,7 @@ import {
   MATERIAL_PRESETS,
   materialContrast,
   meetsContrast,
+  parseHexColor,
   PRESET_MIN_CONTRAST,
   readSavedMaterial,
   serializeMaterial,
@@ -100,6 +101,50 @@ describe('formatHexColor', () => {
     for (const color of [{ r: 256, g: 0, b: 0 }, { r: -1, g: 0, b: 0 }, { r: 0, g: 1.5, b: 0 }, { r: 0, g: 0, b: NaN }]) {
       expect(() => formatHexColor(color), JSON.stringify(color)).toThrow(RangeError);
     }
+  });
+});
+
+describe('parseHexColor', () => {
+  it.each([
+    ['#090B0E', { r: 9, g: 11, b: 14 }],
+    ['090B0E', { r: 9, g: 11, b: 14 }],
+    ['#f2ca50', { r: 242, g: 202, b: 80 }],
+    ['f2CA50', { r: 242, g: 202, b: 80 }],
+    ['#000000', { r: 0, g: 0, b: 0 }],
+    ['FFFFFF', { r: 255, g: 255, b: 255 }],
+  ])('reads %s as its colour', (text, color) => {
+    expect(parseHexColor(text)).toEqual(color);
+  });
+
+  it('reads every preset colour back from its formatted hex', () => {
+    for (const p of MATERIAL_PRESETS) {
+      expect(parseHexColor(formatHexColor(p.background))).toEqual(p.background);
+      expect(parseHexColor(formatHexColor(p.glyph))).toEqual(p.glyph);
+    }
+  });
+
+  it.each([
+    ['empty', ''],
+    ['a lone #', '#'],
+    ['three digits', '#FFF'],
+    ['three digits without #', 'FFF'],
+    ['five digits', '#FFFFF'],
+    ['seven digits', '#FFFFFFF'],
+    ['eight digits (alpha)', '#FFFFFF80'],
+    ['a doubled #', '##FFFFFF'],
+    ['# at the end', 'FFFFFF#'],
+    ['a leading space', ' #FFFFFF'],
+    ['a trailing space', '#FFFFFF '],
+    ['an inner space', '#FF FFFF'],
+    ['a trailing newline', '#FFFFFF\n'],
+    ['a tab', '\t#FFFFFF'],
+    ['a non-hex letter', '#FFFFFG'],
+    ['a 0x prefix', '0xFFFFFF'],
+    ['a fullwidth digit', '#FFFFF１'],
+    ['an rgb() value', 'rgb(255,255,255)'],
+    ['a colour name', 'white'],
+  ])('rejects %s rather than trimming, stripping or completing it', (_, text) => {
+    expect(parseHexColor(text)).toBeNull();
   });
 });
 

@@ -99,6 +99,21 @@ export function formatHexColor(color: RgbColor): string {
   return `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
 }
 
+/** Exactly six hexadecimal digits, with or without one leading `#`, in either case */
+const HEX_COLOR = /^#?([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})([0-9A-Fa-f]{2})$/;
+
+/**
+ * The colour typed as six-digit hex (`#RRGGBB` or `RRGGBB`, in either case), or null for
+ * anything else. The text is never trimmed, stripped or completed: surrounding spaces, three or
+ * eight digits, a doubled `#` or any other character make it invalid, so it is never read as a
+ * different colour.
+ */
+export function parseHexColor(text: string): RgbColor | null {
+  const match = HEX_COLOR.exec(text);
+  if (!match) return null;
+  return { r: parseInt(match[1], 16), g: parseInt(match[2], 16), b: parseInt(match[3], 16) };
+}
+
 const sameColor = (a: RgbColor, b: RgbColor) => a.r === b.r && a.g === b.g && a.b === b.b;
 
 /**

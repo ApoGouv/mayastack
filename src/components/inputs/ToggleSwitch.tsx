@@ -6,6 +6,8 @@ interface ToggleSwitchProps {
   value: boolean;
   onChange: (value: boolean) => void;
   disabled?: boolean;
+  /** The id of an element describing the switch, rendered as its aria-describedby */
+  describedBy?: string;
 }
 
 const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
@@ -14,6 +16,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   label,
   onChange,
   disabled = false,
+  describedBy,
 }) => {
 
   const generatedId = useId();
@@ -40,6 +43,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
           type="button"
           role="switch"
           aria-checked={value}
+          aria-describedby={describedBy}
           onClick={() => !disabled && onChange(!value)}
           disabled={disabled}
           className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus-ring ${
