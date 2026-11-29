@@ -30,7 +30,8 @@ const NAVY_ON_WHITE: Material = { background: NAVY, glyph: WHITE };
 const GREY_UNDER_BLACK: Material = { background: { r: 200, g: 200, b: 200 }, glyph: BLACK };
 const LEGENDS: Record<Role, string> = { background: 'Background colour', glyph: 'Glyph colour' };
 const TOGGLE_LABEL = 'Adjust to meet contrast';
-const TOGGLE_HINT = 'Changes the colour you pick as little as possible, keeping its hue.';
+// Changed deliberately in UI-15 S5b (CP3 follow-up): the adjustment can shift the hue slightly
+const TOGGLE_HINT = 'Makes a small colour adjustment to meet the 3:1 contrast minimum.';
 const HEX_ERROR = 'Enter six hexadecimal digits, such as #1A2B3C.';
 
 // A manual frame queue, as in the hook's and ColorField's tests
@@ -446,5 +447,32 @@ describe('MaterialColorEditor: pointer surface', () => {
     const spoken = live('background').firstElementChild;
     fireEvent.lostPointerCapture(surface('background'), MOUSE);
     expect(live('background').firstElementChild).toBe(spoken);
+  });
+});
+
+describe('MaterialColorEditor: unresolved hex text (UI-15 S5b, CP2)', () => {
+  function Reporting({ onChange }: { onChange: (role: Role, unresolved: boolean) => void }) {
+    const editor = useMaterialDraft(NAVY_ON_WHITE);
+    return <MaterialColorEditor editor={editor} onUnresolvedInputChange={onChange} />;
+  }
+
+  it('passes each colour’s unresolved hex text on with its role', () => {
+    const onChange = vi.fn();
+    render(<Reporting onChange={onChange} />);
+    type('glyph', '#12');
+    expect(onChange.mock.calls).toEqual([['glyph', true]]);
+    type('background', 'xyz');
+    type('glyph', '#123456');
+    expect(onChange.mock.calls).toEqual([
+      ['glyph', true],
+      ['background', true],
+      ['glyph', false],
+    ]);
+  });
+
+  it('works without the callback', () => {
+    setup();
+    expect(() => type('glyph', '#12')).not.toThrow();
+    expect(hex('glyph').value).toBe('#12');
   });
 });

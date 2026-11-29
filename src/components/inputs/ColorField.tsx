@@ -37,7 +37,7 @@
  * - A replacement of the draft (replacementId) resets the field's memory, text, error and
  *   announcements, and makes earlier proposals unable to announce.
  */
-import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { MaterialDraftEditor, ProposalSource, ProposalStatus, Role, Settlement } from '@hooks/useMaterialDraft';
 import type { RgbColor } from '@utils/guideColors';
 import { hsvToRgb, rgbToHsv, type Hsv } from '@utils/hsv';
@@ -48,6 +48,13 @@ import './ColorField.css';
 interface ColorFieldProps {
   role: Role;
   editor: MaterialDraftEditor;
+  /**
+   * Told when the hex input starts or stops holding edited text that is not a complete, valid
+   * value (invalid or incomplete), so an action such as Apply can wait for it to be resolved.
+   * Only changes are reported; edited text is the field's own, so it is reported as unresolved
+   * until it is valid, replaced or reset, and as resolved when the field unmounts.
+   */
+  onHexUnresolvedChange?: (unresolved: boolean) => void;
 }
 
 const LEGENDS: Record<Role, string> = { background: 'Background colour', glyph: 'Glyph colour' };
@@ -95,7 +102,7 @@ const toShown = (memory: Hsv): Hsv => ({
 function describeSettlement(settlement: ProposalStatus, role: Role): string {
   switch (settlement.outcome) {
     case 'accepted':
-      return `Applied ${formatHexColor(settlement.result!)}.`;
+      return `Accepted ${formatHexColor(settlement.result!)}.`;
     case 'adjusted':
       return `Adjusted to ${formatHexColor(settlement.result!)} to meet 3:1.`;
     case 'rejected':
@@ -232,7 +239,7 @@ function ColorSurface({
   );
 }
 
-const ColorField = ({ role, editor }: ColorFieldProps) => {
+const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) => {
   const id = useId();
   const color = editor.draft[role];
 
@@ -462,6 +469,23 @@ const ColorField = ({ role, editor }: ColorFieldProps) => {
       showHexError();
     }
   };
+
+  // Edited hex text that is not a complete, valid value, reported to the owner (UI-15 S5b, CP2)
+  // only when that changes. From a layout effect, so the owner's state is current before the next
+  // event: a click right after a keystroke, a blur or a reset sees it. The latest callback is kept
+  // in a ref, so a new callback on each render neither repeats nor loops the report
+  const hexUnresolved = dirty && parseHexColor(text) === null;
+  const onHexUnresolvedRef = useRef(onHexUnresolvedChange);
+  useLayoutEffect(() => {
+    onHexUnresolvedRef.current = onHexUnresolvedChange;
+  });
+  useLayoutEffect(() => {
+    if (!hexUnresolved) return;
+    const report = onHexUnresolvedRef;
+    report.current?.(true);
+    // Resolved again: the text became valid, or was replaced, reset or unmounted
+    return () => report.current?.(false);
+  }, [hexUnresolved]);
 
   const status = editor.status[role];
   const errorId = `${id}-hex-error`;

@@ -37,6 +37,10 @@
  *
  * After unmount every operation throws the same plain Error, whatever its arguments, without
  * scheduling, changing or calling anything.
+ *
+ * settleNow (UI-15 S5b, CP2) runs the waiting proposal's own frame callback at once, for Apply:
+ * without it, Apply could commit an older pair, either before the frame ran (the proposal then
+ * dropped on unmount) or after it ran but before React rendered its result.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { nearestValidColor } from '@utils/contrastRegions';
@@ -68,6 +72,12 @@ export type ProposalTicket =
 
 export type DraftStatus = Readonly<Record<Role, ProposalStatus | null>>;
 
+/** The draft and its status as they stand, read from the hook's synchronous truth (settleNow) */
+export interface SettledDraft {
+  draft: Material;
+  status: DraftStatus;
+}
+
 export interface MaterialDraftEditor {
   draft: Material;
   /** A frozen copy of the material given when the hook mounted */
@@ -97,6 +107,17 @@ export interface MaterialDraftEditor {
   resetToBaseline(): void;
   /** Increases on each replacement, so fields can remount from the new pair */
   replacementId: number;
+  /**
+   * Settles the waiting proposal now, exactly as its frame would (accepted, adjusted, rejected or
+   * failed, with its one onSettle), cancelling that frame, and returns the draft and status as
+   * they then stand, from the hook's synchronous truth rather than a render. For an action that
+   * must use the latest draft, such as the dialog's Apply: a proposal still waiting would
+   * otherwise be dropped, and a settled one, or its outcome, may not have been rendered yet. With
+   * nothing waiting, it returns the draft and status unchanged. A proposal that a settlement
+   * callback leaves waiting is settled too, before it returns.
+   * @throws Error after unmount
+   */
+  settleNow(): SettledDraft;
 }
 
 interface Proposal {
@@ -255,6 +276,23 @@ export function useMaterialDraft(initialMaterial: Material): MaterialDraftEditor
       frameRef.current = { token, handle: requestAnimationFrame(() => runFrame(token)) };
     };
 
+    // The waiting proposal's own frame callback, run now; its frame is then cancelled, and should
+    // its callback still run, it finds no proposal of its own and does nothing (no frame can run
+    // during this synchronous call). Repeats while a settlement callback leaves a new proposal
+    // waiting (a callback must not answer every settlement with a new waiting proposal, or this
+    // never ends)
+    const settleNow = (): SettledDraft => {
+      assertLive();
+      for (let frame = frameRef.current; frame; frame = frameRef.current) {
+        runFrame(frame.token);
+        // Defensive: a frame always owns the waiting proposal, so runFrame takes it. Should that
+        // ever not hold, stop rather than repeat, leaving that frame scheduled to settle it
+        if (frameRef.current === frame) break;
+        cancelAnimationFrame(frame.handle);
+      }
+      return { draft: draftRef.current, status: statusRef.current };
+    };
+
     const setAdjust = (on: boolean) => {
       assertLive(); // before the arguments: after unmount, the same Error whatever they are
       if (typeof on !== 'boolean') throw new RangeError(`Invalid adjustment setting: ${String(on)}`);
@@ -317,7 +355,7 @@ export function useMaterialDraft(initialMaterial: Material): MaterialDraftEditor
 
     const resetToBaseline = () => replaceDraft(baseline);
 
-    return { setAdjust, propose, withdraw, replaceDraft, resetToBaseline, takePending };
+    return { setAdjust, propose, withdraw, replaceDraft, resetToBaseline, settleNow, takePending };
   }, [baseline]);
 
   // On unmount the waiting proposal is discarded (no callback, no commit, no status) and every
@@ -343,5 +381,6 @@ export function useMaterialDraft(initialMaterial: Material): MaterialDraftEditor
     replaceDraft: ops.replaceDraft,
     resetToBaseline: ops.resetToBaseline,
     replacementId,
+    settleNow: ops.settleNow,
   };
 }

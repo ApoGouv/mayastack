@@ -5,7 +5,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { nearestValidColor } from '@utils/contrastRegions';
 import { contrastRatio, type RgbColor } from '@utils/guideColors';
 import type { Material } from '@utils/materials';
-import { useMaterialDraft, type MaterialDraftEditor, type ProposalTicket, type Settlement } from './useMaterialDraft';
+import {
+  useMaterialDraft,
+  type DraftStatus,
+  type MaterialDraftEditor,
+  type ProposalTicket,
+  type SettledDraft,
+  type Settlement,
+} from './useMaterialDraft';
 
 vi.mock('@utils/contrastRegions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@utils/contrastRegions')>();
@@ -1295,5 +1302,191 @@ describe('useMaterialDraft: withdraw (Checkpoint 3, item 5)', () => {
       expect(thrown).not.toBeInstanceOf(RangeError);
       expect((thrown as Error).message).toBe('useMaterialDraft: used after unmount');
     }
+  });
+});
+
+describe('useMaterialDraft: settleNow (UI-15 S5b, CP2)', () => {
+  /** Calls settleNow inside act, also returning the draft and status as rendered during the call */
+  const settle = (editor: () => MaterialDraftEditor) => {
+    let returned: SettledDraft | undefined;
+    let rendered: { draft: Material; status: DraftStatus } | undefined;
+    act(() => {
+      returned = editor().settleNow();
+      rendered = { draft: editor().draft, status: editor().status }; // not rendered again yet
+    });
+    return { returned: returned!, rendered: rendered! };
+  };
+
+  it('with nothing waiting, returns the current draft and status, scheduling, cancelling and calling nothing', () => {
+    const { result } = setup();
+    propose(() => result.current, 'background', BG_VALID, 'range');
+    const { returned } = settle(() => result.current);
+    expect(returned.draft).toBe(result.current.draft);
+    expect(returned.draft).toEqual({ background: BG_VALID, glyph: BLACK });
+    expect(returned.status).toBe(result.current.status);
+    expect(returned.status.background?.outcome).toBe('accepted');
+    expect(returned.status.glyph).toBeNull();
+    expect(requestFrame).not.toHaveBeenCalled();
+    expect(cancelFrame).not.toHaveBeenCalled();
+    expect(adjuster).not.toHaveBeenCalled();
+  });
+
+  it('settles a waiting proposal as its frame would, once, returning the draft and status before they are rendered', () => {
+    adjuster.mockReturnValue(BG_ADJUSTED);
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    const onSettle = vi.fn();
+    propose(() => result.current, 'background', BG_LOW, 'surface', onSettle);
+    const [frame] = liveFrames();
+
+    const { returned, rendered } = settle(() => result.current);
+    const expected = { id: 1, role: 'background', source: 'surface', outcome: 'adjusted', proposal: BG_LOW, result: BG_ADJUSTED };
+    expect(returned.draft).toEqual({ background: BG_ADJUSTED, glyph: BLACK });
+    expect(returned.status).toEqual({ background: expected, glyph: null });
+    expect(rendered.draft).toEqual(INITIAL);
+    expect(rendered.status).toEqual({ background: null, glyph: null });
+    expect(result.current.draft).toBe(returned.draft);
+    expect(result.current.status).toBe(returned.status);
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(onSettle).toHaveBeenCalledWith(expected);
+    expect(adjuster).toHaveBeenCalledTimes(1);
+    expect(adjuster).toHaveBeenCalledWith(BG_LOW, BLACK);
+    expect(cancelFrame).toHaveBeenCalledWith(frame.handle);
+    expect(liveFrames()).toEqual([]);
+
+    // The cancelled frame, run anyway, finds nothing of its own to do
+    invoke(frame);
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(adjuster).toHaveBeenCalledTimes(1);
+    expect(result.current.draft).toBe(returned.draft);
+    // A second call has nothing left to settle
+    const again = settle(() => result.current).returned;
+    expect(again.draft).toBe(returned.draft);
+    expect(again.status).toBe(returned.status);
+    expect(onSettle).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the same draft, status and settlement as the frame itself', () => {
+    adjuster.mockReturnValue(BG_ADJUSTED);
+    const byFrame = setup();
+    turnOnAdjustment(() => byFrame.result.current);
+    const frameSettle = vi.fn();
+    propose(() => byFrame.result.current, 'background', BG_LOW, 'hex', frameSettle);
+    flushFrames();
+
+    const byCall = setup();
+    turnOnAdjustment(() => byCall.result.current);
+    const callSettle = vi.fn();
+    propose(() => byCall.result.current, 'background', BG_LOW, 'hex', callSettle);
+    const { returned } = settle(() => byCall.result.current);
+
+    expect(returned.draft).toEqual(byFrame.result.current.draft);
+    expect(returned.status).toEqual(byFrame.result.current.status);
+    expect(byCall.result.current.draft).toEqual(byFrame.result.current.draft);
+    expect(byCall.result.current.status).toEqual(byFrame.result.current.status);
+    expect(callSettle.mock.calls).toEqual(frameSettle.mock.calls);
+  });
+
+  it('settles a proposal whose adjustment fails as failed, keeping the draft, and returns that status at once', () => {
+    adjuster.mockImplementation(() => {
+      throw new Error('no colour');
+    });
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    const onSettle = vi.fn();
+    propose(() => result.current, 'glyph', GLYPH_LOW, 'hex', onSettle);
+    const { returned, rendered } = settle(() => result.current);
+    expect(returned.draft).toEqual(INITIAL);
+    expect(returned.status.glyph).toMatchObject({ id: 1, outcome: 'failed', proposal: GLYPH_LOW });
+    expect(rendered.status.glyph).toBeNull(); // the render has not caught up during the call
+    expect(result.current.status.glyph?.outcome).toBe('failed');
+    expect(onSettle).toHaveBeenCalledTimes(1);
+    expect(onSettle.mock.calls[0][0]).toMatchObject({ id: 1, outcome: 'failed', proposal: GLYPH_LOW });
+    expect(liveFrames()).toEqual([]);
+  });
+
+  it('settles as failed an adjusted colour that does not pass the check again', () => {
+    adjuster.mockReturnValue(BG_LOW_2); // still below 3:1 against black
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    propose(() => result.current, 'background', BG_LOW, 'surface');
+    const { returned } = settle(() => result.current);
+    expect(returned.draft).toEqual(INITIAL);
+    expect(returned.status.background?.outcome).toBe('failed');
+    expect(result.current.status.background?.outcome).toBe('failed');
+  });
+
+  it('returns the status of a proposal its frame settled before the call, not yet rendered', () => {
+    adjuster.mockImplementation(() => {
+      throw new Error('no colour');
+    });
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    propose(() => result.current, 'background', BG_LOW, 'surface');
+    const [frame] = liveFrames();
+    let returned: SettledDraft | undefined;
+    let renderedStatus: DraftStatus | undefined;
+    act(() => {
+      frame.callback(0); // the frame runs; React has not rendered its outcome yet
+      renderedStatus = result.current.status;
+      returned = result.current.settleNow();
+    });
+    expect(renderedStatus!.background).toBeNull();
+    expect(returned!.status.background?.outcome).toBe('failed');
+    expect(adjuster).toHaveBeenCalledTimes(1);
+  });
+
+  it('also settles a proposal that a settlement callback leaves waiting, each with one callback', () => {
+    // Lightens a low grey by 100 per channel: enough against black
+    adjuster.mockImplementation((p: RgbColor) => ({ r: p.r + 100, g: p.g + 100, b: p.b + 100 }));
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    const second = vi.fn();
+    const first = vi.fn((settlement: Settlement) => {
+      if (settlement.outcome !== 'superseded') result.current.propose('background', BG_LOW_2, 'surface', second);
+    });
+    propose(() => result.current, 'background', BG_LOW, 'surface', first);
+
+    const { returned } = settle(() => result.current);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first.mock.calls[0][0]).toMatchObject({ id: 1, outcome: 'adjusted', result: { r: 120, g: 120, b: 120 } });
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(second.mock.calls[0][0]).toMatchObject({ id: 2, outcome: 'adjusted', result: { r: 125, g: 125, b: 125 } });
+    expect(returned.draft).toEqual({ background: { r: 125, g: 125, b: 125 }, glyph: BLACK });
+    // The status is the newest outcome: the re-entrant proposal's
+    expect(returned.status.background).toMatchObject({ id: 2, outcome: 'adjusted' });
+    expect(liveFrames()).toEqual([]);
+    // Every frame scheduled was cancelled, so none runs later
+    expect(frames.every((f) => f.cancelled)).toBe(true);
+  });
+
+  it('reports a settlement callback’s exception and still returns the settled draft and status', () => {
+    const reportError = vi.fn();
+    vi.stubGlobal('reportError', reportError);
+    adjuster.mockReturnValue(BG_ADJUSTED);
+    const { result } = setup();
+    turnOnAdjustment(() => result.current);
+    const failure = new Error('callback failed');
+    propose(() => result.current, 'background', BG_LOW, 'surface', () => {
+      throw failure;
+    });
+    const { returned } = settle(() => result.current);
+    expect(reportError).toHaveBeenCalledWith(failure);
+    expect(returned.draft).toEqual({ background: BG_ADJUSTED, glyph: BLACK });
+    expect(returned.status.background?.outcome).toBe('adjusted');
+  });
+
+  it('throws after unmount, settling and calling nothing', () => {
+    const { result, unmount } = setup();
+    turnOnAdjustment(() => result.current);
+    const onSettle = vi.fn();
+    propose(() => result.current, 'background', BG_LOW, 'surface', onSettle);
+    const stale = result.current;
+    unmount();
+    const cancelled = cancelFrame.mock.calls.length;
+    expect(() => stale.settleNow()).toThrow(new Error('useMaterialDraft: used after unmount'));
+    expect(onSettle).not.toHaveBeenCalled();
+    expect(adjuster).not.toHaveBeenCalled();
+    expect(cancelFrame.mock.calls.length).toBe(cancelled);
   });
 });

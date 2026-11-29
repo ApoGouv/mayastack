@@ -1724,7 +1724,8 @@ test.describe('material selector (UI-15 S3)', () => {
     await expect(page.locator('html')).toHaveClass(name === 'Dark' ? /\bdark\b/ : /\blight\b/);
   }
 
-  test('moves between the presets with the arrow keys, applying each, and Tab never stops on Custom', async ({ page }) => {
+  // Changed deliberately in UI-15 S5b (CP1): Custom is now a button, the next Tab stop after the group
+  test('moves between the presets with the arrow keys, applying each, and Tab moves on to the Custom button', async ({ page }) => {
     await expect(preset(page, 'Limestone')).toBeChecked();
     expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
 
@@ -1753,7 +1754,11 @@ test.describe('material selector (UI-15 S3)', () => {
     expect(await checkedPresets(page)).toEqual(['weathered-limestone']);
     await expect(customTile(page)).not.toHaveAttribute('data-material-current');
 
-    // Tab leaves the group for the colour pickers, passing over the Custom tile
+    // Tab leaves the group for the Custom button, without opening it
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // And on to the colour pickers, which follow until S5b removes them
     await page.keyboard.press('Tab');
     await expect(settingsPanel(page).getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
   });
@@ -1927,9 +1932,9 @@ test.describe('material selector (UI-15 S3)', () => {
     await expect(preset(page, 'Weathered Limestone')).toBeFocused();
     await expect(tooltip).toHaveText('Glyphs: #101319 Background: #C7BC9F');
 
-    // Tab leaves the group for the colour pickers, closing the tooltip
+    // Tab leaves the group for the Custom button (UI-15 S5b), closing the tooltip
     await page.keyboard.press('Tab');
-    await expect(settingsPanel(page).getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
+    await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
     await expect(tooltip).toHaveCount(0);
   });
 

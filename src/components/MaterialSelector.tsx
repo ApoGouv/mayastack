@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Tooltip, type TooltipRefProps } from "react-tooltip";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import {
@@ -10,6 +10,7 @@ import {
   type MaterialPresetId,
 } from "@utils/materials";
 import { Check } from "@components/icons/Check";
+import CustomMaterialDialog from "@components/CustomMaterialDialog";
 
 /**
  * A material's two colours as exact hex, each on its own labelled line: the content of the presets'
@@ -87,9 +88,10 @@ function SelectedCheck() {
  * preset is derived from the current colour pair alone, by exact match (findMaterialPreset), so
  * no preset name is kept or saved; a pair that matches none, translucent ones included, is Custom.
  *
- * The Custom tile only shows that the current material is Custom, for now: it is not a radio or
- * a button, and cannot be focused or clicked. S4 makes it the button that opens the Custom
- * Material dialog; until then the colour pickers below remain the way to choose custom colours.
+ * The Custom tile is a button, not a radio, outside the radio group, so the arrow keys never
+ * reach or trigger it (UI-15 S5b). It opens the Custom Material dialog, and shows when the current
+ * material is Custom. Focus returns to it whenever the dialog closes, explicitly, as a click (in
+ * Safari) may not have focused it. The colour pickers below stay until S5b removes them.
  *
  * Each preset's tile has a tooltip with its exact Glyphs and Background colours, on hover and on
  * keyboard focus, closed by Escape: one shared tooltip, anchored on the tile. It never takes the
@@ -111,6 +113,13 @@ export default function MaterialSelector() {
   // Never throws: a translucent runtime colour (from the pickers) simply matches no preset
   const current = findMaterialPreset({ background: backgroundColor, glyph: glyphColor });
   const isCustom = current === null;
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const customButtonRef = useRef<HTMLButtonElement>(null);
+  const closeDialog = () => {
+    setDialogOpen(false);
+    customButtonRef.current?.focus();
+  };
 
   const tooltipRef = useRef<TooltipRefProps>(null);
   // The preset tiles under the pointer and holding keyboard focus, if any
@@ -190,10 +199,16 @@ export default function MaterialSelector() {
             </label>
           );
         })}
-        <div
+        <button
+          ref={customButtonRef}
+          type="button"
+          aria-haspopup="dialog"
           data-material-tile="custom"
           data-material-current={isCustom || undefined}
-          className={`${TILE_CLASS} ${isCustom ? SELECTED_CLASS : "text-fg-muted"}`}
+          onClick={() => setDialogOpen(true)}
+          className={`${TILE_CLASS} cursor-pointer focus-ring ${
+            isCustom ? SELECTED_CLASS : "text-fg-muted hover:bg-surface-hover hover:text-fg"
+          }`}
         >
           <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
           <span>
@@ -201,7 +216,7 @@ export default function MaterialSelector() {
             {isCustom && <span className="sr-only"> (current material)</span>}
           </span>
           {isCustom && <SelectedCheck />}
-        </div>
+        </button>
       </div>
       {/* The radios' descriptions, outside their labels: visually hidden, and taking no grid cell */}
       {MATERIAL_PRESETS.map((preset) => (
@@ -224,6 +239,7 @@ export default function MaterialSelector() {
           return preset && <MaterialColours background={preset.background} glyph={preset.glyph} />;
         }}
       />
+      <CustomMaterialDialog open={dialogOpen} onClose={closeDialog} />
     </fieldset>
   );
 }

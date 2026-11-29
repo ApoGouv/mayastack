@@ -212,7 +212,7 @@ describe('ColorField: ranges', () => {
     expect(editor().draft.background).toEqual(expected);
     expect(values('background')).toEqual(['200', '100', '50']);
     expect(hex('background').value).toBe(formatHexColor(expected));
-    expect(statusLine('background').textContent).toMatch(/^Applied #[0-9A-F]{6}\.$/);
+    expect(statusLine('background').textContent).toMatch(/^Accepted #[0-9A-F]{6}\.$/);
   });
 
   it('keeps the hue at grey and the hue and saturation at black, even when the colour stays the same', () => {
@@ -302,7 +302,7 @@ describe('ColorField: hex input', () => {
     expect(live('background').textContent).toBe(''); // not announced while typing
     blur(hex('background'));
     expect(hex('background').value).toBe('#1A2B3C');
-    expect(live('background').textContent).toBe('Applied #1A2B3C.');
+    expect(live('background').textContent).toBe('Accepted #1A2B3C.');
   });
 
   it.each(['#12345', '#1234567', ' #123456', '#123456 ', '##123456', '#12345g', '#1a2b3', '', 'rgb(1, 2, 3)'])(
@@ -414,7 +414,7 @@ describe('ColorField: hex input', () => {
     expect(editor().draft.background).toEqual({ r: 26, g: 43, b: 60 });
     expect(live('background').textContent).toBe('');
     fireEvent.keyDown(hex('background'), { key: 'Enter' });
-    expect(live('background').textContent).toBe('Applied #1A2B3C.');
+    expect(live('background').textContent).toBe('Accepted #1A2B3C.');
     const node = live('background').firstElementChild;
     fireEvent.keyDown(hex('background'), { key: 'Enter' });
     blur(hex('background'));
@@ -492,8 +492,8 @@ describe('ColorField: hex input', () => {
     type('background', '#FFFFFF');
     expect(editor().draft.background).toEqual(WHITE);
     fireEvent.keyDown(hex('background'), { key: 'Enter' });
-    expect(live('background').textContent).toBe('Applied #FFFFFF.');
-    expect(statusLine('background').textContent).toBe('Applied #FFFFFF.');
+    expect(live('background').textContent).toBe('Accepted #FFFFFF.');
+    expect(statusLine('background').textContent).toBe('Accepted #FFFFFF.');
   });
 
   it('a settled hex proposal is not withdrawn when the text becomes invalid', () => {
@@ -556,7 +556,7 @@ describe('ColorField: settlements and announcements', () => {
     move('background', 'Hue', 200);
     fireEvent.pointerUp(slider('background', 'Hue'));
     expect(live('background').textContent).toBe('');
-    expect(statusLine('background').textContent).toMatch(/^Applied /);
+    expect(statusLine('background').textContent).toMatch(/^Accepted /);
   });
 
   it('announces a repeated identical outcome of a new proposal again', () => {
@@ -645,7 +645,7 @@ describe('ColorField: settlements and announcements', () => {
       expect(editor().draft[role]).toEqual(before);
       expect(live(role).textContent).toBe('');
       expect(statusLine(role).textContent).toBe('');
-      expect(live(other).textContent).toMatch(/^Applied #/);
+      expect(live(other).textContent).toMatch(/^Accepted #/);
       expect(adjuster).not.toHaveBeenCalled();
 
       // A new proposal from the same field settles and is announced exactly once
@@ -1198,7 +1198,7 @@ describe('ColorField: pointer surface announcements', () => {
     expect(live('background').textContent).toBe('');
     release('background');
     expect(live('background').textContent).toBe('');
-    expect(statusLine('background').textContent).toBe('Applied #0000FF.');
+    expect(statusLine('background').textContent).toBe('Accepted #0000FF.');
   });
 
   it('announces a rejection once, only when the drag ends', () => {
@@ -1516,12 +1516,12 @@ describe('ColorField: pointer surface in reject mode', () => {
   it('a drag can cross the invalid band between two valid regions', () => {
     setupSurface({ background: BLACK, glyph: MID_GREY });
     press('background', 0, 0); // black: the dark region
-    expect(statusLine('background').textContent).toBe('Applied #000000.');
+    expect(statusLine('background').textContent).toBe('Accepted #000000.');
     drag('background', 0, 50); // mid grey: the invalid band
     expect(statusLine('background').textContent).toBe(REJECTED.background);
     expectMarkerAt('background', 0, 0);
     drag('background', 0, 100); // white: the light region
-    expect(statusLine('background').textContent).toBe('Applied #FFFFFF.');
+    expect(statusLine('background').textContent).toBe('Accepted #FFFFFF.');
     expectMarkerAt('background', 0, 100);
     release('background');
     expect(live('background').textContent).toBe(''); // the accepted end is not announced
@@ -1570,5 +1570,104 @@ describe('ColorField: pointer surface, replacement and unmount', () => {
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe('ColorField: unresolved hex text (UI-15 S5b, CP2)', () => {
+  /** The background field on its own draft, reporting unresolved hex text to `reports` */
+  function Reporting({
+    reports,
+    onEditor,
+    shown = true,
+  }: {
+    reports: boolean[];
+    onEditor: (e: MaterialDraftEditor) => void;
+    shown?: boolean;
+  }) {
+    const editor = useMaterialDraft(NAVY_ON_WHITE);
+    onEditor(editor);
+    // A new callback on every render, as an owner might pass
+    return shown ? <ColorField role="background" editor={editor} onHexUnresolvedChange={(u) => reports.push(u)} /> : null;
+  }
+
+  const mount = () => {
+    const reports: boolean[] = [];
+    let editor: MaterialDraftEditor | null = null;
+    const view = render(<Reporting reports={reports} onEditor={(e) => (editor = e)} />);
+    return {
+      ...view,
+      reports,
+      editor: () => editor as unknown as MaterialDraftEditor,
+      rerenderShown: (shown: boolean) => view.rerender(<Reporting reports={reports} onEditor={(e) => (editor = e)} shown={shown} />),
+    };
+  };
+  const type = (text: string) => fireEvent.change(hex('background'), { target: { value: text } });
+
+  it('reports nothing for untouched or valid text', () => {
+    const { reports } = mount();
+    type('#1A2B3C');
+    expect(reports).toEqual([]);
+  });
+
+  it('reports invalid text once, while it stays invalid, and resolved once it is corrected', () => {
+    const { reports } = mount();
+    type('#1A2B3Z');
+    expect(reports).toEqual([true]);
+    type('#1A2B3ZZ');
+    expect(reports).toEqual([true]);
+    type('#1A2B3C');
+    expect(reports).toEqual([true, false]);
+  });
+
+  it('reports incomplete text, before any error is shown, until it is complete', () => {
+    const { reports } = mount();
+    type('#1A2');
+    expect(reports).toEqual([true]);
+    expect(hex('background').getAttribute('aria-invalid')).toBe('false');
+    type('#1A2B3C');
+    expect(reports).toEqual([true, false]);
+  });
+
+  it('stays unresolved through a blur that shows the error', () => {
+    const { reports } = mount();
+    act(() => hex('background').focus());
+    type('#12');
+    act(() => hex('background').blur());
+    expect(hex('background').getAttribute('aria-invalid')).toBe('true');
+    expect(reports).toEqual([true]);
+  });
+
+  it('reports resolved when the draft is replaced or reset', () => {
+    const { reports, editor } = mount();
+    type('nope');
+    act(() => editor().replaceDraft({ background: BLACK, glyph: WHITE }));
+    expect(reports).toEqual([true, false]);
+    expect(hex('background').value).toBe('#000000');
+    type('#00');
+    act(() => editor().resetToBaseline());
+    expect(reports).toEqual([true, false, true, false]);
+    expect(hex('background').value).toBe(formatHexColor(NAVY));
+  });
+
+  it('reports resolved when an accepted colour from another control replaces the text', () => {
+    const { reports } = mount();
+    type('#00'); // the input is not focused, so an accepted colour replaces its text
+    fireEvent.change(slider('background', 'Hue'), { target: { value: '0' } });
+    expect(reports).toEqual([true, false]);
+  });
+
+  it('reports resolved when it unmounts while unresolved', () => {
+    const { reports, rerenderShown } = mount();
+    type('#00');
+    rerenderShown(false);
+    expect(reports).toEqual([true, false]);
+  });
+
+  it('does not repeat a report when only the callback changes', () => {
+    const { reports, rerenderShown } = mount();
+    type('#00');
+    rerenderShown(true);
+    rerenderShown(true);
+    expect(reports).toEqual([true]);
   });
 });

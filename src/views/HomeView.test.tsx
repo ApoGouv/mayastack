@@ -1824,3 +1824,69 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
     expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual(['rgba(20, 40, 90, 1)', 'rgba(20, 40, 90, 1)']);
   });
 });
+
+describe('HomeView: the Custom Material dialog’s preview (UI-15 S5b, CP3)', () => {
+  afterEach(() => localStorage.clear());
+
+  const openCustom = () => fireEvent.click(screen.getByRole('button', { name: /^Custom/ }));
+  const closeCustom = () => fireEvent.click(within(document.querySelector('dialog')!).getByRole('button', { name: 'Cancel' }));
+  const previewImage = () => within(document.querySelector('dialog')!).getByRole('img', { name: 'Numeral in the draft colours' });
+  const previewSvg = () => previewImage().querySelector<SVGSVGElement>('svg.mep-svg')!;
+  const digits = (svg: SVGSVGElement) =>
+    [...svg.querySelectorAll('g[data-digit-index]')].map((g) => Number(g.getAttribute('data-digit-value')));
+  /** The preview's numeral, size and caption, which never depend on the input or the mode */
+  const preview = () => ({
+    digits: digits(previewSvg()),
+    viewBox: previewSvg().getAttribute('viewBox'),
+    width: previewImage().style.width,
+    captioned: previewImage().closest('[data-material-preview-band]')!.textContent!.includes('Sample numeral'),
+  });
+  const SAMPLE = { digits: [19, 0, 7], viewBox: '0 0 350 240', width: '350px', captioned: true };
+
+  it('always previews the captioned sample, whatever the input or the mode', () => {
+    const { enter } = renderHomeView();
+    // 0 (the start), a larger number, empty and invalid input
+    for (const text of [null, '8000400019', '', '12.5']) {
+      if (text !== null) enter(text);
+      openCustom();
+      expect(preview(), String(text)).toEqual(SAMPLE);
+      closeCustom();
+    }
+    // Date mode, without and with a date
+    fireEvent.click(screen.getByRole('radio', { name: 'Date' }));
+    openCustom();
+    expect(preview()).toEqual(SAMPLE);
+    closeCustom();
+    fireEvent.click(screen.getByLabelText('Date input'));
+    fireEvent.click(screen.getAllByRole('gridcell', { name: /^Choose .* 25th, \d{4}$/ })[0]);
+    openCustom();
+    expect(preview()).toEqual(SAMPLE);
+  });
+
+  it('adds a second renderer only while open, leaving the viewer and its export unchanged', () => {
+    localStorage.setItem('mayastack:showGrid', 'true');
+    const { enter, numeralSvg } = renderHomeView();
+    enter('8000400019');
+    const viewer = card('Mayan Numeral Stack');
+    const viewerSvg = numeralSvg();
+    const viewerHtml = viewer.innerHTML;
+    const exported = exportedMarkup(viewerSvg);
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(1);
+
+    openCustom();
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(2);
+    expect(numeralSvg()).toBe(viewerSvg);
+    expect(viewer.innerHTML).toBe(viewerHtml);
+    expect(exportedMarkup(viewerSvg)).toBe(exported);
+    // The viewer keeps its grid and its pattern ID, the only one on the page
+    expect(document.querySelectorAll('#grid')).toHaveLength(1);
+    expect(viewerSvg.querySelector('#grid')).not.toBeNull();
+    expect(preview()).toEqual(SAMPLE);
+
+    closeCustom();
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(1);
+    expect(numeralSvg()).toBe(viewerSvg);
+    expect(viewer.innerHTML).toBe(viewerHtml);
+    expect(exportedMarkup(viewerSvg)).toBe(exported);
+  });
+});

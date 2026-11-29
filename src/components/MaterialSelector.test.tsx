@@ -67,6 +67,7 @@ const savePair = (background: string, glyph: string) => {
   localStorage.setItem(GLYPH_COLOR_KEY, glyph);
 };
 
+const panel = () => screen.getByRole('group', { name: 'Stela Material & Glyph Settings' });
 const materialGroup = () => screen.getByRole('group', { name: 'Material' });
 const radios = () => within(materialGroup()).getAllByRole<HTMLInputElement>('radio');
 const checkedNames = () => radios().filter((radio) => radio.checked).map((radio) => radio.labels?.[0]?.textContent);
@@ -107,20 +108,46 @@ describe('MaterialSelector (UI-15 S3)', () => {
     expect(materialGroup().compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows Custom as a status tile only: not a radio, not a button, never focusable', () => {
-    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+  // Changed deliberately in UI-15 S5b (CP1): the status-only tile is now the dialog's button
+  it('makes Custom a native button that opens a dialog: not a radio, outside the radio group', () => {
     renderPanel();
     const tile = customTile();
-    expect(tile.textContent).toContain('Custom');
+    expect(tile.tagName).toBe('BUTTON');
+    expect(tile.getAttribute('type')).toBe('button');
+    expect(tile.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(tile.hasAttribute('aria-pressed')).toBe(false);
+    expect(tile.getAttribute('role')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Custom' })).toBe(tile);
     expect(within(materialGroup()).queryByRole('radio', { name: /Custom/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Custom/ })).toBeNull();
-    for (const element of [tile, ...tile.querySelectorAll('*')]) {
-      expect(element.getAttribute('role')).toBeNull();
-      expect(element.hasAttribute('tabindex')).toBe(false);
-      expect(['INPUT', 'BUTTON', 'A'].includes(element.tagName)).toBe(false);
-    }
-    // happy-dom lets a plain div take focus from script, unlike a browser, so that Tab never
-    // reaches the tile is checked in the browser (e2e/numeral-viewport.e2e.ts)
+    expect(tile.querySelector('input')).toBeNull();
+    // In the material group, after the four radios, and the next focusable control after them,
+    // so Tab from the checked radio reaches it (checked with real keys in the browser tests)
+    expect(materialGroup().contains(tile)).toBe(true);
+    const focusables = [...panel().querySelectorAll<HTMLElement>('input, button')];
+    const lastRadio = radios()[radios().length - 1];
+    expect(focusables[focusables.indexOf(lastRadio) + 1]).toBe(tile);
+    // The shared focus ring, apart from the selected treatment
+    expect(tile.className).toMatch(/(^| )focus-ring( |$)/);
+  });
+
+  it('keeps the Custom button’s current-material treatment and name suffix when the pair is Custom', () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Custom (current material)' })).toBe(customTile());
+    expect(customTile().className).toContain('ring-accent-fg');
+    expect(customTile().className).toContain('forced-colors:border-[Highlight]');
+  });
+
+  it('never opens the dialog from the radios: choosing presets and arrow keys leave it closed', () => {
+    const showModal = vi.spyOn(HTMLDialogElement.prototype, 'showModal');
+    renderPanel();
+    const [, darkStela] = radios();
+    fireEvent.keyDown(darkStela, { key: 'ArrowRight' });
+    fireEvent.click(darkStela);
+    fireEvent.keyDown(darkStela, { key: 'ArrowLeft' });
+    expect(showModal).not.toHaveBeenCalled();
+    expect(document.querySelector('dialog')!.open).toBe(false);
+    showModal.mockRestore();
   });
 
   it('selects Limestone when nothing is saved, and does not mark Custom', () => {
@@ -347,7 +374,7 @@ describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
     expect(screen.getByRole('tooltip').className).not.toMatch(/clickable/);
   });
 
-  it('gives the Custom tile no tooltip and no description: it stays a status tile only', async () => {
+  it('gives the Custom button no tooltip and no description', async () => {
     savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
     renderPanel();
     const tile = customTile();

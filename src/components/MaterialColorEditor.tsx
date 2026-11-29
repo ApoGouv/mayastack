@@ -7,18 +7,24 @@
  * - The fields stay mounted across a replacement of the draft (resetToBaseline, replaceDraft):
  *   each resets its own memory, text, error and announcements on the new replacementId, so a
  *   focused control keeps its focus.
- * - Not mounted in the application yet: the dialog, preview, Reset, Apply and Cancel are S5b's.
+ * - Mounted by the Custom Material dialog (UI-15 S5b), which owns Reset, Apply and Cancel; it is
+ *   told of invalid or incomplete hex text through onUnresolvedInputChange, so Apply can wait for it.
  */
 import { useId } from 'react';
 import ColorField from '@/components/inputs/ColorField';
 import ToggleSwitch from '@/components/inputs/ToggleSwitch';
-import type { MaterialDraftEditor } from '@hooks/useMaterialDraft';
+import type { MaterialDraftEditor, Role } from '@hooks/useMaterialDraft';
 
 interface MaterialColorEditorProps {
   editor: MaterialDraftEditor;
+  /**
+   * Told when a colour's hex input starts or stops holding invalid or incomplete edited text
+   * (ColorField's onHexUnresolvedChange), for an action that must wait for it, such as Apply
+   */
+  onUnresolvedInputChange?: (role: Role, unresolved: boolean) => void;
 }
 
-const MaterialColorEditor = ({ editor }: MaterialColorEditorProps) => {
+const MaterialColorEditor = ({ editor, onUnresolvedInputChange }: MaterialColorEditorProps) => {
   const hintId = `${useId()}-adjust-hint`;
 
   return (
@@ -31,12 +37,20 @@ const MaterialColorEditor = ({ editor }: MaterialColorEditorProps) => {
           describedBy={hintId}
         />
         <p id={hintId} className="text-sm text-fg-muted">
-          Changes the colour you pick as little as possible, keeping its hue.
+          Makes a small colour adjustment to meet the 3:1 contrast minimum.
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
-        <ColorField role="background" editor={editor} />
-        <ColorField role="glyph" editor={editor} />
+        <ColorField
+          role="background"
+          editor={editor}
+          onHexUnresolvedChange={onUnresolvedInputChange && ((unresolved) => onUnresolvedInputChange('background', unresolved))}
+        />
+        <ColorField
+          role="glyph"
+          editor={editor}
+          onHexUnresolvedChange={onUnresolvedInputChange && ((unresolved) => onUnresolvedInputChange('glyph', unresolved))}
+        />
       </div>
     </div>
   );
