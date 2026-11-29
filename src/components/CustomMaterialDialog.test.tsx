@@ -909,4 +909,108 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(previewColors()).toEqual({ background: DARK_STELA_CSS.background, glyph: css(adjusted) });
     });
   });
+
+  describe('the Custom tile’s swatch (CP3b)', () => {
+    const WHITE_ON_BLACK = { background: '{"r":0,"g":0,"b":0,"a":1}', glyph: '{"r":255,"g":255,"b":255,"a":1}' };
+    /** The applied pair the Custom tile shows, as its swatch's gradient, or null for the placeholder */
+    const tileSwatch = () => customButton().querySelector<HTMLElement>('[data-material-swatch]')?.style.backgroundImage ?? null;
+    /** A swatch's gradient: the glyph's triangle upper left, the background's lower right */
+    const split = (glyph: string, background: string) =>
+      `linear-gradient(to bottom right, rgb(${glyph}) 50%, rgb(${background}) 50%)`;
+    const placeholderShown = () => customButton().querySelector('.border-dashed') !== null;
+    const preset = (name: string) => screen.getByRole('radio', { name }) as HTMLInputElement;
+
+    afterEach(() => vi.useRealTimers());
+
+    it('shows the applied pair, never the draft: edits, Reset, Cancel, Escape and reopening leave it', () => {
+      savePair(WHITE_ON_BLACK.background, WHITE_ON_BLACK.glyph);
+      renderPanel();
+      const applied = split('255 255 255', '0 0 0');
+      expect(tileSwatch()).toBe(applied);
+
+      openDialog();
+      type('Glyph colour', '#EEEEEE');
+      type('Background colour', '#222222');
+      expect(hexValues()).toEqual(['#222222', '#EEEEEE']);
+      expect(tileSwatch()).toBe(applied);
+      fireEvent.click(button('Reset'));
+      expect(tileSwatch()).toBe(applied);
+      type('Glyph colour', '#DDDDDD');
+      fireEvent.click(button('Cancel'));
+      expect(tileSwatch()).toBe(applied);
+
+      openDialog();
+      type('Background colour', '#111111');
+      pressEscape();
+      expect(dialog().open).toBe(false);
+      expect(tileSwatch()).toBe(applied);
+
+      // Reopened on the applied pair, with nothing of the discarded drafts
+      openDialog();
+      expect(hexValues()).toEqual(['#000000', '#FFFFFF']);
+      expect(tileSwatch()).toBe(applied);
+    });
+
+    it('follows each changed Apply, and an unchanged Apply keeps it without saving anything', () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      expect(tileSwatch()).toBeNull();
+      expect(placeholderShown()).toBe(true);
+
+      openDialog();
+      type('Glyph colour', '#FFFFFF');
+      type('Background colour', '#000000');
+      fireEvent.click(button('Apply'));
+      expect(dialog().open).toBe(false);
+      expect(tileSwatch()).toBe(split('255 255 255', '0 0 0'));
+      expect(placeholderShown()).toBe(false);
+
+      openDialog();
+      type('Glyph colour', '#EEDD00');
+      fireEvent.click(button('Apply'));
+      expect(tileSwatch()).toBe(split('238 221 0', '0 0 0'));
+
+      // Once the second pair is saved, an unchanged Apply writes nothing and leaves the tile as it is
+      act(() => vi.runAllTimers());
+      const writes = watchWrites();
+      openDialog();
+      fireEvent.click(button('Apply'));
+      act(() => vi.runAllTimers());
+      expect(dialog().open).toBe(false);
+      expect(writes).toEqual([]);
+      expect(tileSwatch()).toBe(split('238 221 0', '0 0 0'));
+    });
+
+    it('clears the swatch when a preset is chosen after a custom pair is applied', () => {
+      savePair(WHITE_ON_BLACK.background, WHITE_ON_BLACK.glyph);
+      renderPanel();
+      openDialog();
+      type('Glyph colour', '#EEDD00');
+      fireEvent.click(button('Apply'));
+      expect(tileSwatch()).toBe(split('238 221 0', '0 0 0'));
+
+      fireEvent.click(preset('Dark Stela'));
+      expect(preset('Dark Stela').checked).toBe(true);
+      expect(customButton().hasAttribute('data-material-current')).toBe(false);
+      expect(tileSwatch()).toBeNull();
+      expect(placeholderShown()).toBe(true);
+    });
+
+    it('gives way to a preset when an Apply matches it exactly', () => {
+      // Obsidian Basalt with its glyph's blue one higher (#E8DFD2): Custom, with its swatch
+      savePair('{"r":9,"g":11,"b":14,"a":1}', '{"r":232,"g":223,"b":210,"a":1}');
+      renderPanel();
+      expect(tileSwatch()).toBe(split('232 223 210', '9 11 14'));
+
+      openDialog();
+      type('Glyph colour', '#E8DFD1'); // Obsidian Basalt's own glyph
+      fireEvent.click(button('Apply'));
+      expect(dialog().open).toBe(false);
+      expect(preset('Obsidian Basalt').checked).toBe(true);
+      expect(customButton().hasAttribute('data-material-current')).toBe(false);
+      expect(tileSwatch()).toBeNull();
+      expect(placeholderShown()).toBe(true);
+    });
+  });
 });

@@ -397,3 +397,70 @@ describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
     ]);
   });
 });
+
+describe('MaterialSelector: the Custom tile’s swatch of the applied custom pair (UI-15 S5b, CP3b)', () => {
+  /** A swatch's colours as written: the glyph's triangle upper left, the background's lower right */
+  const split = (glyph: string, background: string) =>
+    `linear-gradient(to bottom right, rgb(${glyph}) 50%, rgb(${background}) 50%)`;
+  /** A saved colour, as written above, in a swatch's form: "r g b" */
+  const channels = (saved: string) => {
+    const { r, g, b } = JSON.parse(saved) as { r: number; g: number; b: number };
+    return `${r} ${g} ${b}`;
+  };
+  const customSwatch = () => customTile().querySelector<HTMLElement>('[data-material-swatch]');
+  const customPlaceholder = () => customTile().querySelector('.border-dashed');
+  const presetSwatch = (name: string) =>
+    within(materialGroup()).getByRole('radio', { name }).closest('label')!.querySelector<HTMLElement>('[data-material-swatch]')!;
+
+  it('shows a saved custom pair on the Custom tile: the glyph upper left, the background lower right', () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    expect(customSwatch()!.style.backgroundImage).toBe(split('0 0 0', '255 255 255'));
+    expect(customPlaceholder()).toBeNull();
+    // Decorative, as on the presets: the tile's name, its current-material text, check, ring and
+    // focus treatment are unchanged, and it is still the dialog's button
+    expect(customSwatch()!.getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Custom (current material)' })).toBe(customTile());
+    expect(customTile().getAttribute('aria-haspopup')).toBe('dialog');
+    expect(customTile().querySelector('[data-material-check]')).not.toBeNull();
+    expect(customTile().className).toContain('ring-accent-fg');
+    expect(customTile().className).toMatch(/(^| )focus-ring( |$)/);
+    expect(customTile().hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('shows a pair one channel away from a preset as Custom, with that pair', () => {
+    // Obsidian Basalt's glyph #E8DFD1, with its blue one higher
+    savePair(PRESETS[2].background, '{"r":232,"g":223,"b":210,"a":1}');
+    renderPanel();
+    expect(isCustomCurrent()).toBe(true);
+    expect(customSwatch()!.style.backgroundImage).toBe(split('232 223 210', channels(PRESETS[2].background)));
+  });
+
+  it.each(PRESETS)('keeps the placeholder on the Custom tile for $name, whose own swatch is unchanged', (preset) => {
+    savePair(preset.background, preset.glyph);
+    renderPanel();
+    expect(customSwatch()).toBeNull();
+    expect(customPlaceholder()).not.toBeNull();
+    expect(presetSwatch(preset.name).style.backgroundImage).toBe(split(channels(preset.glyph), channels(preset.background)));
+    expect(presetSwatch(preset.name).getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('returns to the placeholder when a preset is chosen after a custom pair', () => {
+    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+    renderPanel();
+    expect(customSwatch()).not.toBeNull();
+    fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Dark Stela' }));
+    expect(checkedNames()).toEqual(['Dark Stela']);
+    expect(isCustomCurrent()).toBe(false);
+    expect(customSwatch()).toBeNull();
+    expect(customPlaceholder()).not.toBeNull();
+  });
+
+  it('keeps the placeholder for translucent runtime colours, which are Custom but no material', () => {
+    renderPanel();
+    act(() => settings.setBackgroundColor({ r: 20, g: 40, b: 90, a: 0.5 }));
+    expect(isCustomCurrent()).toBe(true);
+    expect(customSwatch()).toBeNull();
+    expect(customPlaceholder()).not.toBeNull();
+  });
+});

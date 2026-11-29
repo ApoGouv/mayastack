@@ -4,6 +4,7 @@ import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import {
   findMaterialPreset,
   formatHexColor,
+  isMaterial,
   MATERIAL_PRESETS,
   type Material,
   type MaterialPreset,
@@ -69,6 +70,24 @@ const TILE_CLASS =
 const SELECTED_CLASS =
   "bg-accent-subtle ring-2 ring-inset ring-accent-fg font-semibold text-fg forced-colors:border-[Highlight]";
 
+/**
+ * A material's swatch, split from lower left to upper right: the glyph colour above, the
+ * background below. The material's own colours, kept in forced-colours mode. Decorative: the
+ * tile's name, and for a preset its description, say what it is
+ */
+function MaterialSwatch({ material: { background: bg, glyph } }: { material: Material }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-material-swatch
+      className="block h-9 w-full rounded border border-line-strong forced-colors:forced-color-adjust-none"
+      style={{
+        backgroundImage: `linear-gradient(to bottom right, rgb(${glyph.r} ${glyph.g} ${glyph.b}) 50%, rgb(${bg.r} ${bg.g} ${bg.b}) 50%)`,
+      }}
+    />
+  );
+}
+
 /** The check shown on the current material's tile, over the swatch's upper-right corner */
 function SelectedCheck() {
   return (
@@ -90,7 +109,8 @@ function SelectedCheck() {
  *
  * The Custom tile is a button, not a radio, outside the radio group, so the arrow keys never
  * reach or trigger it (UI-15 S5b). It opens the Custom Material dialog, and shows when the current
- * material is Custom. Focus returns to it whenever the dialog closes, explicitly, as a click (in
+ * material is Custom, with that applied pair's swatch (CP3b): derived from the applied colours
+ * alone, never the dialog's draft, so choosing a preset returns it to its neutral placeholder. Focus returns to it whenever the dialog closes, explicitly, as a click (in
  * Safari) may not have focused it. The colour pickers below stay until S5b removes them.
  *
  * Each preset's tile has a tooltip with its exact Glyphs and Background colours, on hover and on
@@ -111,7 +131,8 @@ export default function MaterialSelector() {
   const tooltipId = useId();
   const descriptionId = (preset: MaterialPreset) => `${name}-${preset.id}-colours`;
   // Never throws: a translucent runtime colour (from the pickers) simply matches no preset
-  const current = findMaterialPreset({ background: backgroundColor, glyph: glyphColor });
+  const applied = { background: backgroundColor, glyph: glyphColor };
+  const current = findMaterialPreset(applied);
   const isCustom = current === null;
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -145,7 +166,6 @@ export default function MaterialSelector() {
       <div className="grid grid-cols-[repeat(auto-fill,minmax(4.25rem,1fr))] gap-2">
         {MATERIAL_PRESETS.map((preset) => {
           const checked = current?.id === preset.id;
-          const { background: bg, glyph } = preset;
           return (
             <label
               key={preset.id}
@@ -184,16 +204,7 @@ export default function MaterialSelector() {
                 aria-describedby={descriptionId(preset)}
                 className="sr-only"
               />
-              {/* Split from lower left to upper right: the glyph colour above, the background
-                  below. The material's own colours, kept in forced-colours mode */}
-              <span
-                aria-hidden="true"
-                data-material-swatch
-                className="block h-9 w-full rounded border border-line-strong forced-colors:forced-color-adjust-none"
-                style={{
-                  backgroundImage: `linear-gradient(to bottom right, rgb(${glyph.r} ${glyph.g} ${glyph.b}) 50%, rgb(${bg.r} ${bg.g} ${bg.b}) 50%)`,
-                }}
-              />
+              <MaterialSwatch material={preset} />
               {preset.name}
               {checked && <SelectedCheck />}
             </label>
@@ -210,7 +221,13 @@ export default function MaterialSelector() {
             isCustom ? SELECTED_CLASS : "text-fg-muted hover:bg-surface-hover hover:text-fg"
           }`}
         >
-          <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
+          {/* The applied custom pair, as the presets show theirs; otherwise (a preset, or
+              translucent colours from the panel's pickers until S5b's CP4) the neutral placeholder */}
+          {isCustom && isMaterial(applied) ? (
+            <MaterialSwatch material={applied} />
+          ) : (
+            <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
+          )}
           <span>
             Custom
             {isCustom && <span className="sr-only"> (current material)</span>}
