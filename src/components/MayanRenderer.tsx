@@ -1,6 +1,7 @@
 import React from "react";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import { rgbaToCss } from "@utils/colors";
+import type { RgbaColor } from "@/types/colors";
 import SvgBackground from "@components/svg/SvgBackground";
 import SvgGrid from "@components/svg/SvgGrid";
 import GlyphStackGroup from "@components/GlyphStackGroup";
@@ -18,6 +19,16 @@ interface MayanRendererProps {
   spacing?: number;
   /** Export ref for saving */
   exportRef?: React.RefObject<SVGSVGElement | null>;
+  /** The background colour, in place of the display settings' (used when undefined) */
+  backgroundColor?: RgbaColor;
+  /** The glyph colour, in place of the display settings' (used when undefined) */
+  glyphColor?: RgbaColor;
+  /**
+   * Whether the grid is drawn, in place of the display settings' Show Grid (used when undefined).
+   * Lets a second renderer on the page, such as a preview, leave out the grid and so its fixed
+   * pattern ID, whatever the main viewer shows
+   */
+  showGrid?: boolean;
 }
 
 const MayanRenderer: React.FC<MayanRendererProps> = ({
@@ -26,9 +37,15 @@ const MayanRenderer: React.FC<MayanRendererProps> = ({
   scale = 1,
   widthPerGroup = 100,
   spacing = 25,
-  exportRef
+  exportRef,
+  backgroundColor: backgroundColorOverride,
+  glyphColor: glyphColorOverride,
+  showGrid: showGridOverride
 }) => {
-  const { backgroundColor, glyphColor, showGrid } = useDisplaySettings();
+  const settings = useDisplaySettings();
+  const backgroundColor = backgroundColorOverride ?? settings.backgroundColor;
+  const glyphColor = glyphColorOverride ?? settings.glyphColor;
+  const showGrid = showGridOverride ?? settings.showGrid;
 
   // Calculate SVG dimensions
   const totalWidth =
