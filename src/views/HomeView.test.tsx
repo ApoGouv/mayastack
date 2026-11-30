@@ -1838,10 +1838,12 @@ describe('HomeView: the Custom Material dialog’s preview (UI-15 S5b, CP3)', ()
   const preview = () => ({
     digits: digits(previewSvg()),
     viewBox: previewSvg().getAttribute('viewBox'),
-    width: previewImage().style.width,
+    // Changed deliberately in the UI-15 S5b CP3c refinements (2026-11-30): the responsive width is a
+    // Tailwind class, min(350px, 100%, 43.75svh), no longer an inline 350px style
+    width: previewImage().className.split(' ').find((name) => name.startsWith('w-[')),
     captioned: previewImage().closest('[data-material-preview-band]')!.textContent!.includes('Sample numeral'),
   });
-  const SAMPLE = { digits: [19, 0, 7], viewBox: '0 0 350 240', width: '350px', captioned: true };
+  const SAMPLE = { digits: [19, 0, 7], viewBox: '0 0 350 240', width: 'w-[min(350px,100%,43.75svh)]', captioned: true };
 
   it('always previews the captioned sample, whatever the input or the mode', () => {
     const { enter } = renderHomeView();

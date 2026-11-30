@@ -6,13 +6,22 @@ import { useMaterialDraft, type MaterialDraftEditor, type Role } from '@hooks/us
 import { nearestValidColor } from '@utils/contrastRegions';
 import { contrastRatio, type RgbColor } from '@utils/guideColors';
 import { hsvToRgb } from '@utils/hsv';
-import { parseHexColor, type Material } from '@utils/materials';
-import MaterialColorEditor from './MaterialColorEditor';
+import { CUSTOM_MIN_CONTRAST, formatHexColor, materialContrast, parseHexColor, type Material } from '@utils/materials';
+import { randomMaterial } from '@utils/randomMaterial';
+import { useHintTooltip } from '@hooks/useHintTooltip';
+import MaterialColorEditor, { RandomColours } from './MaterialColorEditor';
 
 vi.mock('@utils/contrastRegions', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@utils/contrastRegions')>();
   return { ...actual, nearestValidColor: vi.fn(actual.nearestValidColor) };
 });
+
+// The real random material, unless a test gives the pair it returns
+vi.mock('@utils/randomMaterial', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@utils/randomMaterial')>();
+  return { ...actual, randomMaterial: vi.fn(actual.randomMaterial) };
+});
+const random = vi.mocked(randomMaterial);
 
 const adjuster = vi.mocked(nearestValidColor);
 let actualNearestValidColor: typeof nearestValidColor;
@@ -30,8 +39,10 @@ const NAVY_ON_WHITE: Material = { background: NAVY, glyph: WHITE };
 const GREY_UNDER_BLACK: Material = { background: { r: 200, g: 200, b: 200 }, glyph: BLACK };
 const LEGENDS: Record<Role, string> = { background: 'Background colour', glyph: 'Glyph colour' };
 const TOGGLE_LABEL = 'Adjust to meet contrast';
-// Changed deliberately in UI-15 S5b (CP3 follow-up): the adjustment can shift the hue slightly
-const TOGGLE_HINT = 'Makes a small colour adjustment to meet the 3:1 contrast minimum.';
+// Changed deliberately in UI-15 S5b (CP3 follow-up): the adjustment can shift the hue slightly.
+// Changed deliberately again in the CP3c refinements (2026-11-30): when it applies, and how
+const TOGGLE_HINT =
+  'When enabled, colours chosen outside the valid contrast area are automatically adjusted to a nearby colour that meets the 3:1 contrast minimum.';
 const HEX_ERROR = 'Enter six hexadecimal digits, such as #1A2B3C.';
 
 // A manual frame queue, as in the hook's and ColorField's tests
@@ -70,6 +81,7 @@ beforeEach(() => {
   vi.stubGlobal('cancelAnimationFrame', cancelFrame);
   adjuster.mockReset();
   adjuster.mockImplementation(actualNearestValidColor);
+  random.mockClear();
   localStorage.clear();
 });
 
@@ -79,6 +91,21 @@ afterEach(() => {
 });
 
 type ProposeArgs = Parameters<MaterialDraftEditor['propose']>;
+
+/**
+ * As the dialog mounts them (CP3c refinements): Random colours, which it places over its preview,
+ * then the editor, sharing one hint tooltip, rendered once
+ */
+function EditorWithHints(props: { editor: MaterialDraftEditor; onUnresolvedInputChange?: (role: Role, unresolved: boolean) => void }) {
+  const hintTooltip = useHintTooltip();
+  return (
+    <>
+      <RandomColours editor={props.editor} hintTooltip={hintTooltip} />
+      <MaterialColorEditor {...props} hintTooltip={hintTooltip} />
+      {hintTooltip.tooltip}
+    </>
+  );
+}
 
 /** The editor on its own draft; every proposal the fields make is recorded */
 function Harness({
@@ -99,7 +126,7 @@ function Harness({
       return editor.propose(...args);
     },
   };
-  return <MaterialColorEditor editor={recorded} />;
+  return <EditorWithHints editor={recorded} />;
 }
 
 /** As the dialog will: the draft and editor are mounted only while open, from the applied pair */
@@ -144,14 +171,52 @@ describe('MaterialColorEditor: structure', () => {
     const adjust = screen.getByRole('switch', { name: TOGGLE_LABEL, description: TOGGLE_HINT });
     expect(adjust.getAttribute('aria-checked')).toBe('false');
     expect(document.getElementById(adjust.getAttribute('aria-describedby')!)?.textContent).toBe(TOGGLE_HINT);
+    // Changed deliberately in UI-15 S5b (CP3c): the hint is shown in a tooltip, and kept in the
+    // page only as the switch's description, visually hidden
+    expect(document.getElementById(adjust.getAttribute('aria-describedby')!)!.closest('.sr-only')).not.toBeNull();
 
+    // Changed deliberately after CP3b, by the user: the glyph colour first, then the background
     expect(screen.getAllByRole('group').map((g) => g.querySelector('legend')?.textContent)).toEqual([
-      'Background colour',
       'Glyph colour',
+      'Background colour',
     ]);
+    expect(field('glyph').compareDocumentPosition(field('background')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     for (const role of ['background', 'glyph'] as const) {
       // The switch comes first in document (and so reading and Tab) order
       expect(adjust.compareDocumentPosition(field(role)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  // Changed deliberately in the CP3c refinements (2026-11-30): Random colours, now over the
+  // dialog's preview, comes before the switch (it followed it)
+  it('takes focus in the approved order: Random colours, the switch, then the glyph’s controls, then the background’s', () => {
+    const { container } = setup();
+    // Document order is Tab order: nothing has a positive tabindex, and the information icons
+    // are not focusable (checked with real keys in CP5)
+    const focusables = [...container.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')];
+    expect(focusables.some((el) => Number(el.getAttribute('tabindex')) > 0)).toBe(false);
+    const names = focusables.map((el) => {
+      const group = el.closest('fieldset')?.querySelector('legend')?.textContent;
+      const name = el.getAttribute('aria-label') ?? (el as HTMLInputElement).labels?.[0]?.textContent;
+      return group ? `${group}: ${name}` : name;
+    });
+    expect(names).toEqual([
+      'Random colours',
+      TOGGLE_LABEL,
+      'Glyph colour: Hue',
+      'Glyph colour: Saturation',
+      'Glyph colour: Brightness',
+      'Glyph colour: Hex',
+      'Background colour: Hue',
+      'Background colour: Saturation',
+      'Background colour: Brightness',
+      'Background colour: Hex',
+    ]);
+    expect(container.querySelectorAll('[data-hint-icon]')).toHaveLength(7);
+    for (const icon of container.querySelectorAll('[data-hint-icon]')) {
+      expect(icon.getAttribute('aria-hidden')).toBe('true');
+      expect(icon.hasAttribute('tabindex')).toBe(false);
+      expect(icon.closest('button, label')).toBeNull();
     }
   });
 
@@ -453,7 +518,7 @@ describe('MaterialColorEditor: pointer surface', () => {
 describe('MaterialColorEditor: unresolved hex text (UI-15 S5b, CP2)', () => {
   function Reporting({ onChange }: { onChange: (role: Role, unresolved: boolean) => void }) {
     const editor = useMaterialDraft(NAVY_ON_WHITE);
-    return <MaterialColorEditor editor={editor} onUnresolvedInputChange={onChange} />;
+    return <EditorWithHints editor={editor} onUnresolvedInputChange={onChange} />;
   }
 
   it('passes each colour’s unresolved hex text on with its role', () => {
@@ -474,5 +539,217 @@ describe('MaterialColorEditor: unresolved hex text (UI-15 S5b, CP2)', () => {
     setup();
     expect(() => type('glyph', '#12')).not.toThrow();
     expect(hex('glyph').value).toBe('#12');
+  });
+});
+
+describe('MaterialColorEditor: hints (UI-15 S5b, CP3c)', () => {
+  const HINTS = {
+    Hue: 'The colour itself, such as red, yellow, green or blue, as a position around the colour wheel.',
+    Saturation: 'How vivid the colour is, from grey to full colour.',
+    Brightness: 'How light or dark the colour is, from black to its brightest.',
+  } as const;
+  const RANDOM_HINT = 'Random glyph and background colours with at least 3:1 contrast.';
+  const tooltip = () => screen.queryByRole('tooltip');
+  const iconOf = (control: HTMLInputElement) => control.labels![0].parentElement!.querySelector<HTMLElement>('[data-hint-icon]')!;
+
+  it('describes the switch, Random colours and each range by its hint, keeping their names', () => {
+    setup();
+    expect(screen.getByRole('switch', { name: TOGGLE_LABEL, description: TOGGLE_HINT })).toBe(toggle());
+    expect(screen.getByRole('button', { name: 'Random colours', description: RANDOM_HINT })).not.toBeNull();
+    for (const role of ['glyph', 'background'] as const) {
+      for (const name of ['Hue', 'Saturation', 'Brightness'] as const) {
+        expect(within(field(role)).getByRole('slider', { name, description: HINTS[name] })).toBe(slider(role, name));
+        // The label's text alone is the range's name: the icon is outside it
+        expect(slider(role, name).labels![0].textContent).toBe(name);
+      }
+    }
+    // Present whether or not a tooltip is open
+    expect(tooltip()).toBeNull();
+  });
+
+  it('shows a range’s hint while its label or icon is hovered, placed on the icon, never taking the pointer', async () => {
+    setup();
+    const range = slider('glyph', 'Saturation');
+    fireEvent.mouseEnter(range.labels![0]);
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(HINTS.Saturation));
+    // Anchored on the decorative icon, so the range is not described a second time
+    await vi.waitFor(() => expect(iconOf(range).getAttribute('aria-describedby')).toBe(tooltip()!.id));
+    expect(range.getAttribute('aria-describedby')).not.toContain(tooltip()!.id);
+    expect(tooltip()!.className).not.toMatch(/clickable/);
+    // Moving the range still works with the tooltip open
+    move('glyph', 'Saturation', 0);
+    expect(slider('glyph', 'Saturation').value).toBe('0');
+
+    fireEvent.mouseLeave(range.labels![0]);
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
+    fireEvent.mouseEnter(iconOf(slider('background', 'Hue')));
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(HINTS.Hue));
+  });
+
+  describe('the switch’s hint on hover: its label and icon only (CP3c refinements, 2026-11-30)', () => {
+    const toggleLabel = () => screen.getByText(TOGGLE_LABEL, { selector: 'label' });
+    /** The label and its icon together: the hover area */
+    const labelArea = () => toggleLabel().parentElement!;
+    const toggleIcon = () => labelArea().querySelector<HTMLElement>('[data-hint-icon]')!;
+
+    it('opens on hovering the label, and closes on leaving it', async () => {
+      setup();
+      expect(labelArea().contains(toggle())).toBe(false);
+      fireEvent.mouseEnter(toggleLabel());
+      await vi.waitFor(() => expect(tooltip()?.textContent).toBe(TOGGLE_HINT));
+      // Placed on the icon, so the switch is described once, by its own description
+      await vi.waitFor(() => expect(toggleIcon().getAttribute('aria-describedby')).toBe(tooltip()!.id));
+      fireEvent.mouseLeave(labelArea());
+      await vi.waitFor(() => expect(tooltip()).toBeNull());
+      // The switch itself is unchanged: off, and a click turns it on
+      fireEvent.click(toggle());
+      expect(toggle().getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('opens on hovering the information icon', async () => {
+      setup();
+      fireEvent.mouseEnter(toggleIcon());
+      await vi.waitFor(() => expect(tooltip()?.textContent).toBe(TOGGLE_HINT));
+    });
+
+    it('does not open on hovering the switch itself', async () => {
+      setup();
+      fireEvent.mouseEnter(toggle());
+      fireEvent.mouseMove(toggle());
+      // Give a tooltip time to open, if one wrongly would
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(tooltip()).toBeNull();
+    });
+
+    it('closes when the pointer moves from the label onto the switch', async () => {
+      setup();
+      fireEvent.mouseEnter(toggleLabel());
+      // Shown, not only rendered: react-tooltip shows it 10 ms after rendering it, and a close
+      // before then can leave it rendered, closing, in this test DOM
+      await vi.waitFor(() => {
+        expect(tooltip()?.textContent).toBe(TOGGLE_HINT);
+        expect(tooltip()!.className).toContain('react-tooltip__show');
+      });
+      fireEvent.mouseLeave(labelArea(), { relatedTarget: toggle() });
+      fireEvent.mouseEnter(toggle(), { relatedTarget: labelArea() });
+      await vi.waitFor(() => expect(tooltip()).toBeNull());
+    });
+  });
+
+  it('shows a hint on keyboard focus of the switch, Random colours and a range; Escape closes only the tooltip', async () => {
+    setup();
+    focus(toggle());
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(TOGGLE_HINT));
+    focus(screen.getByRole('button', { name: 'Random colours' }));
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(RANDOM_HINT));
+    focus(slider('background', 'Brightness'));
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(HINTS.Brightness));
+    // Shown, not only rendered: react-tooltip shows it 10 ms after rendering it
+    await vi.waitFor(() => expect(tooltip()!.className).toContain('react-tooltip__show'));
+
+    // Escape is cancelled, so the dialog around the editor receives no close request
+    expect(fireEvent.keyDown(slider('background', 'Brightness'), { key: 'Escape' })).toBe(false);
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
+    expect(document.activeElement).toBe(slider('background', 'Brightness'));
+    // With no tooltip open, Escape is left alone
+    expect(fireEvent.keyDown(slider('background', 'Brightness'), { key: 'Escape' })).toBe(true);
+    blur(slider('background', 'Brightness'));
+  });
+});
+
+describe('MaterialColorEditor: Random colours (UI-15 S5b, CP3c)', () => {
+  /** #123456 under #FAF0C8: about 11:1 */
+  const PAIR: Material = { background: { r: 0x12, g: 0x34, b: 0x56 }, glyph: { r: 0xfa, g: 0xf0, b: 0xc8 } };
+  /** #FFFFFF under #090B0E */
+  const OTHER: Material = { background: { r: 9, g: 11, b: 14 }, glyph: WHITE };
+  const randomButton = () => screen.getByRole('button', { name: 'Random colours' });
+  /** Random colours' own live region, by its marker (CP3c refinements: no longer inside the editor) */
+  const randomLive = () => document.querySelector<HTMLElement>('[data-random-announcement]')!;
+
+  it('replaces both colours in one replacement, keeping the adjustment setting', () => {
+    const { editor } = setup();
+    fireEvent.click(toggle());
+    const replacement = editor().replacementId;
+    random.mockReturnValueOnce(PAIR);
+    fireEvent.click(randomButton());
+    expect(random).toHaveBeenCalledTimes(1);
+    expect(editor().draft).toEqual(PAIR);
+    expect(editor().replacementId).toBe(replacement + 1);
+    expect([hex('glyph').value, hex('background').value]).toEqual(['#FAF0C8', '#123456']);
+    expect(toggle().getAttribute('aria-checked')).toBe('true');
+    expect(editor().adjust).toBe(true);
+  });
+
+  it('always gives a pair meeting 3:1 with the real generator', () => {
+    const { editor } = setup();
+    for (let i = 0; i < 25; i++) {
+      fireEvent.click(randomButton());
+      expect(materialContrast(editor().draft)).toBeGreaterThanOrEqual(CUSTOM_MIN_CONTRAST);
+    }
+    expect(adjuster).not.toHaveBeenCalled();
+  });
+
+  it('supersedes a proposal waiting for its adjustment, which never commits', () => {
+    const { editor } = setup();
+    fireEvent.click(toggle());
+    move('glyph', 'Brightness', 30); // a grey too dark against navy: waits for its frame
+    expect(frames.filter((f) => !f.cancelled)).toHaveLength(1);
+    random.mockReturnValueOnce(PAIR);
+    fireEvent.click(randomButton());
+    flushFrames();
+    expect(editor().draft).toEqual(PAIR);
+    expect(adjuster).not.toHaveBeenCalled();
+    expect(editor().status).toEqual({ background: null, glyph: null });
+    expect(statusLine('glyph').textContent).toBe('');
+  });
+
+  it('clears a rejection, and invalid hex text with its error, reporting it resolved', () => {
+    const reports: [Role, boolean][] = [];
+    let current: MaterialDraftEditor | null = null;
+    function Reporting({ onEditor }: { onEditor: (e: MaterialDraftEditor) => void }) {
+      const editor = useMaterialDraft(NAVY_ON_WHITE);
+      onEditor(editor);
+      return <EditorWithHints editor={editor} onUnresolvedInputChange={(role, unresolved) => reports.push([role, unresolved])} />;
+    }
+    render(<Reporting onEditor={(e) => (current = e)} />);
+    type('glyph', '#000020'); // too dark against navy, adjustment off: rejected
+    expect(statusLine('glyph').textContent).toBe(REJECTED.glyph);
+    focus(hex('background'));
+    type('background', '#12');
+    blur(hex('background'));
+    expect(hexErrorElement('background')?.textContent).toBe(HEX_ERROR);
+    expect(reports).toEqual([['background', true]]);
+
+    random.mockReturnValueOnce(PAIR);
+    fireEvent.click(randomButton());
+    expect(current!.draft).toEqual(PAIR);
+    expect(statusLine('glyph').textContent).toBe('');
+    expect(hexErrorElement('background')).toBeNull();
+    expect(hex('background').getAttribute('aria-invalid')).toBe('false');
+    expect(hex('background').value).toBe('#123456');
+    expect(reports).toEqual([
+      ['background', true],
+      ['background', false],
+    ]);
+  });
+
+  it('announces each new pair once, and nothing for another replacement', () => {
+    const { editor } = setup();
+    expect(randomLive().textContent).toBe('');
+    random.mockReturnValueOnce(PAIR);
+    fireEvent.click(randomButton());
+    expect(randomLive().textContent).toBe('Random colours: glyph #FAF0C8, background #123456.');
+    const spoken = randomLive().firstElementChild;
+    random.mockReturnValueOnce(OTHER);
+    fireEvent.click(randomButton());
+    expect(randomLive().textContent).toBe(
+      `Random colours: glyph ${formatHexColor(OTHER.glyph)}, background ${formatHexColor(OTHER.background)}.`
+    );
+    expect(randomLive().children).toHaveLength(1);
+    expect(randomLive().firstElementChild).not.toBe(spoken);
+    // Reset is not announced here: the region keeps its last announcement, not spoken again
+    const last = randomLive().firstElementChild;
+    act(() => editor().resetToBaseline());
+    expect(randomLive().firstElementChild).toBe(last);
   });
 });

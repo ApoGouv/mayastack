@@ -374,27 +374,113 @@ describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
     expect(screen.getByRole('tooltip').className).not.toMatch(/clickable/);
   });
 
-  it('gives the Custom button no tooltip and no description', async () => {
-    savePair('{"r":255,"g":255,"b":255,"a":1}', '{"r":0,"g":0,"b":0,"a":1}');
+  // Changed deliberately in UI-15 S5b (CP3c): the Custom tile now has the shared tooltip and a
+  // description (it had neither, as "gives the Custom button no tooltip and no description")
+  it('anchors the shared tooltip on the four preset tiles and inside the Custom tile, adding no Tab stop', () => {
     renderPanel();
-    const tile = customTile();
-    for (const element of [tile, ...tile.querySelectorAll('*')]) {
-      expect(element.hasAttribute('data-tooltip-id')).toBe(false);
-      expect(element.hasAttribute('aria-describedby')).toBe(false);
-      expect(element.hasAttribute('tabindex')).toBe(false);
-    }
-    fireEvent.mouseEnter(tile);
-    fireEvent.mouseOver(tile);
-    // Give a tooltip time to open, if one wrongly would
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(screen.queryByRole('tooltip')).toBeNull();
-    // The four presets, and only they, are tooltip anchors
-    expect([...materialGroup().querySelectorAll('[data-tooltip-id]')].map((el) => el.getAttribute('data-material-tile'))).toEqual([
+    const anchors = [...materialGroup().querySelectorAll('[data-tooltip-id]')];
+    expect(anchors.map((el) => el.getAttribute('data-material-tooltip-anchor'))).toEqual([
       'limestone',
       'dark-stela',
       'obsidian-basalt',
       'weathered-limestone',
+      'custom',
     ]);
+    const customAnchor = anchors[4];
+    expect(customTile().contains(customAnchor)).toBe(true);
+    expect(customAnchor).not.toBe(customTile());
+    expect(customAnchor.getAttribute('aria-hidden')).toBe('true');
+    for (const element of customTile().querySelectorAll('*')) expect(element.hasAttribute('tabindex')).toBe(false);
+  });
+});
+
+describe('MaterialSelector: the Custom tile’s tooltip and description (UI-15 S5b, CP3c)', () => {
+  const INVITATION = 'Create your own stela colours';
+  const TRANSLUCENT = 'Custom colours with transparency';
+  const tooltip = () => screen.queryByRole('tooltip');
+  /**
+   * Waits until the tooltip is shown with this text, not only rendered: react-tooltip shows it 10 ms
+   * after rendering it, and a close before then can leave it rendered, closing, in this test DOM
+   */
+  const shownWith = (text: string) =>
+    vi.waitFor(() => {
+      expect(textOf(tooltip()!)).toBe(text);
+      expect(tooltip()!.className).toContain('react-tooltip__show');
+    });
+  /** Its colour lines joined as a screen reader hears them, or its text */
+  const textOf = (element: HTMLElement) => {
+    const lines = [...element.querySelectorAll('[data-material-colour]')];
+    return lines.length ? lines.map((line) => line.textContent).join(' ') : element.textContent;
+  };
+  const description = () => document.getElementById(customTile().getAttribute('aria-describedby')!)!;
+  const customAnchor = () => customTile().querySelector<HTMLElement>('[data-material-tooltip-anchor="custom"]')!;
+
+  it('shows and describes the applied custom pair, glyph first, keeping the name and treatment', async () => {
+    savePair('{"r":0,"g":0,"b":0,"a":1}', '{"r":255,"g":255,"b":255,"a":1}');
+    renderPanel();
+    // The name is unchanged; the description is the pair, from the applied colours
+    expect(screen.getByRole('button', { name: 'Custom (current material)', description: 'Glyphs: #FFFFFF Background: #000000' })).toBe(
+      customTile()
+    );
+    expect(description().className).toBe('sr-only');
+    expect(customTile().contains(description())).toBe(false);
+    expect([...description().querySelectorAll('[data-material-colour]')].map((l) => l.getAttribute('data-material-colour'))).toEqual([
+      'glyph',
+      'background',
+    ]);
+
+    fireEvent.mouseEnter(customTile());
+    await shownWith('Glyphs: #FFFFFF Background: #000000');
+    const lines = [...tooltip()!.querySelectorAll('[data-material-colour]')];
+    expect(lines.map((l) => l.getAttribute('data-material-colour'))).toEqual(['glyph', 'background']);
+    expect(lines.every((l) => l.querySelector('[data-material-colour-swatch]'))).toBe(true);
+    // Placed on the inner anchor, so the button is described once, by its own description
+    await vi.waitFor(() => expect(customAnchor().getAttribute('aria-describedby')).toBe(tooltip()!.id));
+    expect(customTile().getAttribute('aria-describedby')).toBe(description().id);
+    expect(customTile().querySelector('[data-material-check]')).not.toBeNull();
+    expect(customTile().className).toContain('ring-accent-fg');
+
+    fireEvent.mouseLeave(customTile());
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
+  });
+
+  it('invites a custom material while a preset is current, by hover and keyboard focus', async () => {
+    renderPanel();
+    expect(screen.getByRole('button', { name: 'Custom', description: INVITATION })).toBe(customTile());
+    fireEvent.mouseEnter(customTile());
+    await shownWith(INVITATION);
+    fireEvent.mouseLeave(customTile());
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
+
+    act(() => customTile().focus());
+    await shownWith(INVITATION);
+    fireEvent.keyDown(customTile(), { key: 'Escape' });
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
+    expect(document.activeElement).toBe(customTile());
+  });
+
+  it('follows the applied colours: a preset chosen, then translucent colours', async () => {
+    savePair('{"r":0,"g":0,"b":0,"a":1}', '{"r":255,"g":255,"b":255,"a":1}');
+    renderPanel();
+    fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Dark Stela' }));
+    expect(textOf(description())).toBe(INVITATION);
+    act(() => settings.setBackgroundColor({ r: 20, g: 40, b: 90, a: 0.5 }));
+    expect(isCustomCurrent()).toBe(true);
+    expect(textOf(description())).toBe(TRANSLUCENT);
+    fireEvent.mouseEnter(customTile());
+    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(TRANSLUCENT));
+  });
+
+  it('keeps the presets’ tooltips beside it: the latest hover wins', async () => {
+    renderPanel();
+    fireEvent.mouseEnter(customTile());
+    await shownWith(INVITATION);
+    const darkStela = within(materialGroup()).getByRole('radio', { name: 'Dark Stela' }).closest('label')!;
+    fireEvent.mouseEnter(darkStela);
+    await shownWith(PRESET_COLOURS[1]);
+    fireEvent.mouseLeave(darkStela);
+    fireEvent.mouseLeave(customTile());
+    await vi.waitFor(() => expect(tooltip()).toBeNull());
   });
 });
 
@@ -425,7 +511,10 @@ describe('MaterialSelector: the Custom tile’s swatch of the applied custom pai
     expect(customTile().querySelector('[data-material-check]')).not.toBeNull();
     expect(customTile().className).toContain('ring-accent-fg');
     expect(customTile().className).toMatch(/(^| )focus-ring( |$)/);
-    expect(customTile().hasAttribute('aria-describedby')).toBe(false);
+    // Changed deliberately in CP3c: described by the applied pair (it had no description)
+    expect(screen.getByRole('button', { name: 'Custom (current material)', description: 'Glyphs: #000000 Background: #FFFFFF' })).toBe(
+      customTile()
+    );
   });
 
   it('shows a pair one channel away from a preset as Custom, with that pair', () => {

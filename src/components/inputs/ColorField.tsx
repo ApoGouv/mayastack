@@ -36,18 +36,37 @@
  *   is not announced (the ranges speak their own values; the surface is not exposed).
  * - A replacement of the draft (replacementId) resets the field's memory, text, error and
  *   announcements, and makes earlier proposals unable to announce.
+ * - Hints (UI-15 S5b, CP3c): given the editor's hint tooltip, each range's label has a decorative
+ *   information icon, and its hint (CHANNEL_HINTS) opens on hovering the label or icon, or on the
+ *   range's keyboard focus; each range is described by the same text, kept by the editor.
+ * - Hex indicator (CP3c): a small swatch inside the hex input, in the colour of its text only while
+ *   that text is a complete, valid value (parseHexColor), whether or not it has been accepted; none
+ *   for empty, incomplete or invalid text. Decorative: the text says what it is.
  */
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import type { MaterialDraftEditor, ProposalSource, ProposalStatus, Role, Settlement } from '@hooks/useMaterialDraft';
 import type { RgbColor } from '@utils/guideColors';
 import { hsvToRgb, rgbToHsv, type Hsv } from '@utils/hsv';
 import { formatHexColor, parseHexColor } from '@utils/materials';
+import type { HintTooltip } from '@hooks/useHintTooltip';
+import { CHANNEL_HINTS } from '@constants/materialHints';
+import HintIcon from './HintIcon';
 import ValidRegionOverlay from './ValidRegionOverlay';
 import './ColorField.css';
+
+export type Channel = keyof Hsv;
+
+/** The editor's hints for a field: its shared tooltip, and the ids of each range's description */
+export interface ColorFieldHints {
+  tooltip: HintTooltip;
+  describedBy: Readonly<Record<Channel, string>>;
+}
 
 interface ColorFieldProps {
   role: Role;
   editor: MaterialDraftEditor;
+  /** The ranges' hints (CP3c): without them, the ranges have no information icon or description */
+  hints?: ColorFieldHints;
   /**
    * Told when the hex input starts or stops holding edited text that is not a complete, valid
    * value (invalid or incomplete), so an action such as Apply can wait for it to be resolved.
@@ -61,8 +80,6 @@ const LEGENDS: Record<Role, string> = { background: 'Background colour', glyph: 
 const COUNTERPARTS: Record<Role, string> = { background: 'glyph colour', glyph: 'background colour' };
 const HEX_ERROR = 'Enter six hexadecimal digits, such as #1A2B3C.';
 const VALUE_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End']);
-
-type Channel = keyof Hsv;
 
 interface LatestProposal {
   id: number;
@@ -239,7 +256,7 @@ function ColorSurface({
   );
 }
 
-const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) => {
+const ColorField = ({ role, editor, onHexUnresolvedChange, hints }: ColorFieldProps) => {
   const id = useId();
   const color = editor.draft[role];
 
@@ -489,6 +506,8 @@ const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) =>
 
   const status = editor.status[role];
   const errorId = `${id}-hex-error`;
+  /** The hex text's own colour, for its indicator: null unless it is a complete, valid value */
+  const typedColor = parseHexColor(text);
   const shown = toShown(effective);
 
   const ranges: { channel: Channel; label: string; max: number; valueText: string; unit: string; track: string }[] = [
@@ -536,12 +555,25 @@ const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) =>
 
       {ranges.map(({ channel, label, max, valueText, unit, track }) => {
         const rangeId = `${id}-${channel}`;
+        const labelElement = (
+          <label htmlFor={rangeId} className="text-fg-muted">
+            {label}
+          </label>
+        );
+        const hintKey = rangeId;
+        const focusHint = hints?.tooltip.focusTarget(hintKey, CHANNEL_HINTS[channel]);
         return (
           <div key={channel} className="space-y-1">
             <div className="flex items-baseline justify-between gap-3 text-sm">
-              <label htmlFor={rangeId} className="text-fg-muted">
-                {label}
-              </label>
+              {hints ? (
+                // The label and its icon: hovering either shows the hint
+                <span className="flex items-center gap-1" {...hints.tooltip.hoverArea(hintKey, CHANNEL_HINTS[channel])}>
+                  {labelElement}
+                  <HintIcon anchor={hints.tooltip.anchor(hintKey)} />
+                </span>
+              ) : (
+                labelElement
+              )}
               <span className="tabular-nums text-fg-muted" aria-hidden="true">
                 {shown[channel]}
                 {unit}
@@ -555,11 +587,16 @@ const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) =>
               step={1}
               value={shown[channel]}
               aria-valuetext={valueText}
+              aria-describedby={hints?.describedBy[channel]}
               onChange={(event) => changeChannel(channel, Number(event.target.value))}
               onPointerUp={endRange}
               onPointerCancel={endRange}
               onKeyUp={endOnValueKey}
-              onBlur={endRange}
+              onFocus={focusHint?.onFocus}
+              onBlur={() => {
+                endRange();
+                focusHint?.onBlur();
+              }}
               className="color-field__range focus-ring"
               style={{ '--color-field-track': track } as CSSProperties}
             />
@@ -571,27 +608,40 @@ const ColorField = ({ role, editor, onHexUnresolvedChange }: ColorFieldProps) =>
         <label htmlFor={`${id}-hex`} className="block text-sm text-fg-muted">
           Hex
         </label>
-        <input
-          id={`${id}-hex`}
-          type="text"
-          value={text}
-          onChange={(event) => changeText(event.target.value)}
-          onFocus={() => setHexFocused(true)}
-          onBlur={blurText}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter') return;
-            event.preventDefault(); // Enter commits the hex text; it never submits a form
-            commitText();
-          }}
-          aria-invalid={hexError !== null}
-          aria-describedby={hexError ? errorId : undefined}
-          autoComplete="off"
-          autoCapitalize="off"
-          spellCheck={false}
-          className={`w-full rounded border bg-well px-3 py-2 font-mono text-sm text-fg shadow-inner focus-ring-inset ${
-            hexError ? 'border-danger' : 'border-line-strong'
-          }`}
-        />
+        <div className="relative">
+          <input
+            id={`${id}-hex`}
+            type="text"
+            value={text}
+            onChange={(event) => changeText(event.target.value)}
+            onFocus={() => setHexFocused(true)}
+            onBlur={blurText}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              event.preventDefault(); // Enter commits the hex text; it never submits a form
+              commitText();
+            }}
+            aria-invalid={hexError !== null}
+            aria-describedby={hexError ? errorId : undefined}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            // Left padding always room for the indicator, so the text never moves as it comes and goes
+            className={`w-full rounded border bg-well py-2 pr-3 pl-8 font-mono text-sm text-fg shadow-inner focus-ring-inset ${
+              hexError ? 'border-danger' : 'border-line-strong'
+            }`}
+          />
+          {/* The typed colour, only while the text is a valid value: never the accepted colour behind
+              invalid text. 0.5rem in, clear of the 2px inset focus outline */}
+          {typedColor && (
+            <span
+              aria-hidden="true"
+              data-hex-swatch=""
+              className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 rounded-sm border border-line-strong forced-colors:forced-color-adjust-none"
+              style={{ backgroundColor: formatHexColor(typedColor) }}
+            />
+          )}
+        </div>
         {hexError && (
           <p id={errorId} className="text-sm text-danger">
             {hexError}

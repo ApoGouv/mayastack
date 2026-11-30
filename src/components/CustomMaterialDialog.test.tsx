@@ -113,9 +113,13 @@ const contrastLine = () => dialog().querySelector<HTMLElement>('[data-contrast-l
 const blockedReason = () => dialog().querySelector('[data-apply-blocked]')?.textContent ?? null;
 const applyDisabled = () => (button('Apply') as HTMLButtonElement).disabled;
 const statusLine = (legend: 'Background colour' | 'Glyph colour') => field(legend).querySelector('[data-status-line]')!;
-/** The live region announcing the pair's pass or fail changes (the fields have their own) */
-const contrastAnnouncement = () =>
-  [...dialog().querySelectorAll('[role="status"]')].find((el) => !el.closest('fieldset'))!;
+/**
+ * The live region announcing the pair's pass or fail changes, by its marker: the fields have their
+ * own, and so does Random colours, which is outside the editor since the CP3c refinements
+ */
+const contrastAnnouncement = () => dialog().querySelector<HTMLElement>('[data-contrast-announcement]')!;
+/** Random colours' own live region (CP3c), by its marker */
+const randomAnnouncement = () => dialog().querySelector<HTMLElement>('[data-random-announcement]')!;
 
 /** Escape as the browser handles it in a modal dialog: `cancel`, then close unless prevented */
 const pressEscape = () =>
@@ -813,15 +817,26 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(dialog().querySelector('#grid')).toBeNull();
     });
 
-    it('always shows the fixed sample numeral, captioned, at 100%: 350 px wide', () => {
+    // Changed deliberately in the CP3c refinements (2026-11-30): the numeral was always 350 px wide,
+    // so it scrolled where the preview was narrower or shorter (as on phones)
+    it('always shows the fixed sample numeral, captioned: 350 × 240, scaled down as one where the preview has less room', () => {
       savePair(DARK_STELA.background, DARK_STELA.glyph);
       renderPanel();
       openDialog();
       expect(digitValues()).toEqual([19, 0, 7]);
       expect(previewGroup().closest('[data-material-preview-band]')!.textContent).toContain('Sample numeral');
-      expect(previewImage().style.width).toBe('350px');
+      // Its own width where there is room; otherwise the preview's width, or the width whose
+      // height (350:240) meets the preview's 30svh height cap (laid out in the browser tests, CP5)
+      // (a class: happy-dom does not parse this value as an inline style)
+      expect(previewImage().className.split(' ')).toContain('w-[min(350px,100%,43.75svh)]');
+      expect(previewImage().hasAttribute('style')).toBe(false);
+      // The SVG itself is unchanged: its size, its viewBox and so its proportions
       expect(previewSvg().getAttribute('width')).toBe('350');
       expect(previewSvg().getAttribute('height')).toBe('240');
+      expect(previewSvg().getAttribute('viewBox')).toBe('0 0 350 240');
+      // The safety nets stay: the preview's height cap and its own scrolling
+      expect(previewGroup().className).toContain('max-h-[min(15rem,30svh)]');
+      expect(previewGroup().className).toContain('overflow-auto');
     });
 
     it('is a passive, named group that takes keyboard focus, its glyphs exposed only as one image', () => {
@@ -1011,6 +1026,411 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(customButton().hasAttribute('data-material-current')).toBe(false);
       expect(tileSwatch()).toBeNull();
       expect(placeholderShown()).toBe(true);
+    });
+  });
+});
+
+describe('Custom Material dialog: CP3c', () => {
+  const WHITE_ON_BLACK = { background: '{"r":0,"g":0,"b":0,"a":1}', glyph: '{"r":255,"g":255,"b":255,"a":1}' };
+  const randomButton = () => within(dialog()).getByRole('button', { name: 'Random colours' });
+  const range = (legend: 'Background colour' | 'Glyph colour', name: 'Hue' | 'Saturation' | 'Brightness') =>
+    within(field(legend)).getByRole('slider', { name }) as HTMLInputElement;
+  /** A tooltip's text: its colour lines as a screen reader hears them, or its text */
+  const textOf = (element: Element) => {
+    const lines = [...element.querySelectorAll('[data-material-colour]')];
+    return lines.length ? lines.map((line) => line.textContent).join(' ') : element.textContent;
+  };
+  /** The material selector's tooltip (outside the dialog), or null */
+  const tileTooltip = () => [...document.querySelectorAll('[role="tooltip"]')].find((t) => !dialog().contains(t)) ?? null;
+  /** The editor's hint tooltip (inside the dialog), or null */
+  const hintTooltip = () => [...document.querySelectorAll('[role="tooltip"]')].find((t) => dialog().contains(t)) ?? null;
+  const shown = (tooltip: () => Element | null, text: string) =>
+    vi.waitFor(() => {
+      expect(textOf(tooltip()!)).toBe(text);
+      expect(tooltip()!.className).toContain('react-tooltip__show');
+    });
+  const toRgba = (hexText: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hexText.slice(i, i + 2), 16));
+    return { r, g, b, a: 1 };
+  };
+
+  describe('backdrop dismissal', () => {
+    /** The dialog's box, as a browser would lay it out: happy-dom lays nothing out */
+    const stubBox = () =>
+      vi.spyOn(dialog(), 'getBoundingClientRect').mockReturnValue({
+        left: 100,
+        top: 100,
+        right: 500,
+        bottom: 400,
+        width: 400,
+        height: 300,
+        x: 100,
+        y: 100,
+        toJSON: () => ({}),
+      } as DOMRect);
+    const OUTSIDE = { clientX: 20, clientY: 20 };
+    const INSIDE = { clientX: 200, clientY: 200 };
+
+    it('closes on a press and click on the backdrop, as Cancel: nothing saved, the draft discarded, focus returned', () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      type('Glyph colour', '#FFFFFF');
+      const writes = watchWrites();
+      stubBox();
+      fireEvent.pointerDown(dialog(), OUTSIDE);
+      fireEvent.click(dialog(), OUTSIDE);
+      expect(dialog().open).toBe(false);
+      expect(writes).toEqual([]);
+      expect(settings.glyphColor).toEqual({ r: 242, g: 202, b: 80, a: 1 });
+      expect(document.activeElement).toBe(customButton());
+      openDialog();
+      expect(hexValues()).toEqual(['#1D2026', '#F2CA50']);
+    });
+
+    it.each([
+      ['a click inside it', () => [hex('Glyph colour'), INSIDE, hex('Glyph colour'), INSIDE] as const],
+      ['a click on its border (the dialog itself, inside its box)', () => [dialog(), { clientX: 100, clientY: 200 }, dialog(), { clientX: 100, clientY: 200 }] as const],
+      ['a press inside released on the backdrop', () => [hex('Glyph colour'), INSIDE, dialog(), OUTSIDE] as const],
+      ['a press on the backdrop released inside', () => [dialog(), OUTSIDE, hex('Glyph colour'), INSIDE] as const],
+    ])('stays open for %s', (_, events) => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      stubBox();
+      const [pressed, pressAt, clicked, clickAt] = events();
+      fireEvent.pointerDown(pressed, pressAt);
+      fireEvent.click(clicked, clickAt);
+      expect(dialog().open).toBe(true);
+    });
+
+    it('stays open for a click with no press, as from the keyboard', () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      stubBox();
+      fireEvent.click(dialog(), { ...OUTSIDE, detail: 0 });
+      fireEvent.click(button('Reset'), { detail: 0 });
+      expect(dialog().open).toBe(true);
+    });
+
+    it('discards a proposal still waiting for its frame: it never commits or saves', () => {
+      const queued: FrameRequestCallback[] = [];
+      vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => queued.push(callback)));
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      try {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        fireEvent.click(toggle());
+        type('Glyph colour', '#1D2027'); // too close to the background: waits for its adjustment
+        expect(queued).toHaveLength(1);
+        const writes = watchWrites();
+        stubBox();
+        fireEvent.pointerDown(dialog(), OUTSIDE);
+        fireEvent.click(dialog(), OUTSIDE);
+        expect(dialog().open).toBe(false);
+        act(() => queued.forEach((frame) => frame(0)));
+        expect(writes).toEqual([]);
+        expect(settings.glyphColor).toEqual({ r: 242, g: 202, b: 80, a: 1 });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
+
+  describe('the initial focus (CP3c remediation)', () => {
+    // Changed deliberately in the CP3c refinements (2026-11-30)
+    const ADJUST_HINT =
+      'When enabled, colours chosen outside the valid contrast area are automatically adjusted to a nearby colour that meets the 3:1 contrast minimum.';
+
+    it('opens no hint, so the first Escape after opening cancels the dialog', async () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      expect(document.activeElement).toBe(toggle());
+      // Give a hint time to open, if the initial focus wrongly opened one
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(hintTooltip()).toBeNull();
+      // The switch is still described by its hint
+      expect(within(dialog()).getByRole('switch', { name: TOGGLE_LABEL, description: ADJUST_HINT })).toBe(toggle());
+
+      // No hint is open, so Escape is left to the dialog, which closes on the first press
+      expect(fireEvent.keyDown(toggle(), { key: 'Escape' })).toBe(true);
+      pressEscape();
+      expect(dialog().open).toBe(false);
+      expect(document.activeElement).toBe(customButton());
+    });
+
+    it('still shows the hint for the user’s own keyboard focus and hover after opening', async () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      const hue = range('Glyph colour', 'Hue');
+      // The user moves focus away and back: the switch's hint opens
+      act(() => hue.focus());
+      act(() => toggle().focus());
+      await shown(hintTooltip, ADJUST_HINT);
+      act(() => hue.focus());
+      await shown(hintTooltip, 'The colour itself, such as red, yellow, green or blue, as a position around the colour wheel.');
+      act(() => hue.blur());
+      await vi.waitFor(() => expect(hintTooltip()).toBeNull());
+      // Hover too
+      fireEvent.mouseEnter(within(dialog()).getByText(TOGGLE_LABEL, { selector: 'label' }));
+      await shown(hintTooltip, ADJUST_HINT);
+    });
+  });
+
+  describe('Escape with a hint open', () => {
+    it('closes only the hint first, leaving both draft colours; the next Escape closes the dialog, as Cancel', async () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      type('Glyph colour', '#FFFFFF');
+      type('Background colour', '#000000');
+      const draft = hexValues();
+      expect(draft).toEqual(['#000000', '#FFFFFF']);
+      const hue = range('Glyph colour', 'Hue');
+      act(() => hue.focus());
+      await shown(hintTooltip, 'The colour itself, such as red, yellow, green or blue, as a position around the colour wheel.');
+
+      const writes = watchWrites();
+      // The key press is cancelled, so the browser makes no close request; should it fire
+      // `cancel` for that key press anyway, that is cancelled too
+      expect(fireEvent.keyDown(hue, { key: 'Escape' })).toBe(false);
+      pressEscape();
+      expect(dialog().open).toBe(true);
+      await vi.waitFor(() => expect(hintTooltip()).toBeNull());
+      expect(document.activeElement).toBe(hue);
+      // Dismissing the hint leaves the draft as it was: both colours
+      expect(hexValues()).toEqual(draft);
+      expect(range('Glyph colour', 'Brightness').value).toBe('100');
+      expect(range('Background colour', 'Brightness').value).toBe('0');
+
+      expect(fireEvent.keyDown(hue, { key: 'Escape' })).toBe(true);
+      pressEscape();
+      expect(dialog().open).toBe(false);
+      expect(document.activeElement).toBe(customButton());
+      expect(writes).toEqual([]);
+    });
+  });
+
+  describe('Random colours', () => {
+    describe('over the preview (CP3c refinements, 2026-11-30)', () => {
+      const RANDOM_HINT = 'Random glyph and background colours with at least 3:1 contrast.';
+      const ADJUST_HINT_TEXT =
+        'When enabled, colours chosen outside the valid contrast area are automatically adjusted to a nearby colour that meets the 3:1 contrast minimum.';
+      /** A hex value as the renderer writes it, opaque */
+      const css = (hexText: string) => {
+        const [r, g, b] = [1, 3, 5].map((i) => parseInt(hexText.slice(i, i + 2), 16));
+        return `rgba(${r}, ${g}, ${b}, 1)`;
+      };
+      const previewGroup = () => within(dialog()).getByRole('group', { name: 'Preview' });
+      const previewSvg = () => previewGroup().querySelector<SVGSVGElement>('svg.mep-svg')!;
+      const band = () => dialog().querySelector<HTMLElement>('[data-material-preview-band]')!;
+      /** What can take focus in the dialog, in document (Tab) order, by name */
+      const tabOrder = () =>
+        [...dialog().querySelectorAll<HTMLElement>('button, input, select, textarea, a[href], [tabindex]')]
+          .filter((el) => el.getAttribute('tabindex') !== '-1')
+          .map((el) => el.getAttribute('aria-label') ?? (el as HTMLInputElement).labels?.[0]?.textContent ?? el.textContent);
+
+      it('lies over the preview’s lower-right corner, outside the passive group, on its own chip', () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        const action = randomButton().parentElement!;
+        expect(action.hasAttribute('data-material-preview-action')).toBe(true);
+        expect(action.className.split(' ')).toEqual(expect.arrayContaining(['absolute', 'right-2', 'bottom-2']));
+        // Positioned against the frame around the group, the group's sibling after it
+        const frame = action.parentElement!;
+        expect(frame.hasAttribute('data-material-preview-frame')).toBe(true);
+        expect(frame.className.split(' ')).toContain('relative');
+        expect(frame.contains(previewGroup())).toBe(true);
+        expect(previewGroup().contains(randomButton())).toBe(false);
+        expect(previewGroup().compareDocumentPosition(randomButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(band().contains(randomButton())).toBe(true);
+        // The group stays passive: nothing to operate inside it, and nothing announced
+        expect(previewGroup().querySelectorAll('button, input, select, textarea, a, [role="status"], [aria-live]')).toHaveLength(0);
+        // Its own opaque theme chip, legible over any draft colour; a 36 px target
+        expect(randomButton().className.split(' ')).toEqual(
+          expect.arrayContaining(['size-9', 'bg-surface-raised', 'border', 'border-line', 'focus-ring'])
+        );
+        // Name and description unchanged
+        expect(within(dialog()).getByRole('button', { name: 'Random colours', description: RANDOM_HINT })).toBe(randomButton());
+      });
+
+      it('comes after the preview and before the editor in Tab order; opening still focuses the switch', () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        expect(tabOrder().slice(0, 4)).toEqual(['Preview', 'Random colours', TOGGLE_LABEL, 'Hue']);
+        expect(document.activeElement).toBe(toggle());
+      });
+
+      it('repaints the preview with the new pair, announced once per press; the preview’s SVG is otherwise unchanged', () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        const svg = previewSvg();
+        const before = svg.outerHTML;
+        act(() => randomButton().focus());
+        fireEvent.click(randomButton());
+        const [background, glyph] = hexValues();
+        expect(previewSvg()).toBe(svg);
+        expect(svg.querySelector('rect')!.getAttribute('fill')).toBe(css(background));
+        expect(svg.style.color).toBe(css(glyph));
+        expect(svg.getAttribute('width')).toBe('350');
+        expect(svg.getAttribute('height')).toBe('240');
+        expect(svg.getAttribute('viewBox')).toBe('0 0 350 240');
+        // Only the two colours changed
+        const strip = (html: string) => html.replace(/rgba\([^)]*\)/g, '');
+        expect(strip(svg.outerHTML)).toBe(strip(before));
+        expect(randomAnnouncement().textContent).toBe(`Random colours: glyph ${glyph}, background ${background}.`);
+        expect(randomAnnouncement().children).toHaveLength(1);
+        expect(document.activeElement).toBe(randomButton());
+        // The applied material is untouched
+        expect(settings.backgroundColor).toEqual({ r: 29, g: 32, b: 38, a: 1 });
+        expect(settings.glyphColor).toEqual({ r: 242, g: 202, b: 80, a: 1 });
+      });
+
+      it('shows its hint on keyboard focus, which Escape closes first, leaving the dialog open', async () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        act(() => randomButton().focus());
+        await shown(hintTooltip, RANDOM_HINT);
+        expect(fireEvent.keyDown(randomButton(), { key: 'Escape' })).toBe(false);
+        pressEscape();
+        expect(dialog().open).toBe(true);
+        await vi.waitFor(() => expect(hintTooltip()).toBeNull());
+        expect(document.activeElement).toBe(randomButton());
+        // One hint tooltip in the dialog, shared with the editor
+        act(() => toggle().focus());
+        await shown(hintTooltip, ADJUST_HINT_TEXT);
+        expect(dialog().querySelectorAll('[role="tooltip"]')).toHaveLength(1);
+      });
+    });
+
+    it('applies exactly the random pair with Apply, announced once', () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      expect(randomAnnouncement().textContent).toBe('');
+      fireEvent.click(randomButton());
+      const [background, glyph] = hexValues();
+      expect(randomAnnouncement().textContent).toBe(`Random colours: glyph ${glyph}, background ${background}.`);
+      // Adjustment untouched, and the pair meets 3:1, so Apply is available
+      expect(toggle().getAttribute('aria-checked')).toBe('false');
+      expect(applyDisabled()).toBe(false);
+      fireEvent.click(button('Apply'));
+      expect(dialog().open).toBe(false);
+      expect(settings.backgroundColor).toEqual(toRgba(background));
+      expect(settings.glyphColor).toEqual(toRgba(glyph));
+      expect(materialContrast({ background: toRgba(background), glyph: toRgba(glyph) })).toBeGreaterThanOrEqual(3);
+    });
+
+    it.each([
+      ['Cancel', () => fireEvent.click(button('Cancel'))],
+      ['Escape', () => pressEscape()],
+    ])('saves nothing when %s follows it', (_, close) => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      const writes = watchWrites();
+      fireEvent.click(randomButton());
+      close();
+      expect(dialog().open).toBe(false);
+      expect(writes).toEqual([]);
+      expect(settings.backgroundColor).toEqual({ r: 29, g: 32, b: 38, a: 1 });
+    });
+
+    it('clears invalid hex text and a rejection, so Apply can proceed', () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      type('Glyph colour', '#1D2027'); // rejected: too close to the background
+      type('Background colour', '#12');
+      expect(blockedReason()).not.toBeNull();
+      expect(applyDisabled()).toBe(true);
+      fireEvent.click(randomButton());
+      expect(blockedReason()).toBeNull();
+      expect(applyDisabled()).toBe(false);
+      fireEvent.click(button('Apply'));
+      expect(dialog().open).toBe(false);
+    });
+
+    it('is not announced for Reset', () => {
+      savePair(DARK_STELA.background, DARK_STELA.glyph);
+      renderPanel();
+      openDialog();
+      type('Glyph colour', '#FFFFFF');
+      fireEvent.click(button('Reset'));
+      expect(randomAnnouncement().textContent).toBe('');
+    });
+  });
+
+  describe('the Custom tile’s tooltip', () => {
+    it('closes as the dialog opens, does not reopen as focus returns, and follows Apply, never the draft', async () => {
+      savePair(WHITE_ON_BLACK.background, WHITE_ON_BLACK.glyph);
+      renderPanel();
+      const description = () => document.getElementById(customButton().getAttribute('aria-describedby')!)!;
+      fireEvent.mouseEnter(customButton());
+      await shown(tileTooltip, 'Glyphs: #FFFFFF Background: #000000');
+
+      openDialog();
+      await vi.waitFor(() => expect(tileTooltip()).toBeNull());
+      // Draft edits change neither the description nor the tile
+      type('Glyph colour', '#EEDD00');
+      expect(textOf(description())).toBe('Glyphs: #FFFFFF Background: #000000');
+
+      fireEvent.click(button('Apply'));
+      expect(dialog().open).toBe(false);
+      expect(document.activeElement).toBe(customButton());
+      expect(textOf(description())).toBe('Glyphs: #EEDD00 Background: #000000');
+      // Give a tooltip time to open, if the returned focus wrongly opened it
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(tileTooltip()).toBeNull();
+
+      fireEvent.mouseEnter(customButton());
+      await shown(tileTooltip, 'Glyphs: #EEDD00 Background: #000000');
+    });
+
+    // CP3c remediation: in Chrome and Firefox, dialog.close() itself returns focus to the element
+    // focused before it opened, before the `close` event (and so closeDialog) runs. happy-dom does
+    // not, so that restoration is modelled here explicitly
+    it.each([
+      ['Escape', () => pressEscape()],
+      ['Cancel', () => fireEvent.click(button('Cancel'))],
+    ])('stays closed when the browser returns focus to the tile before the close event (%s), then works again', async (_, close) => {
+      savePair(WHITE_ON_BLACK.background, WHITE_ON_BLACK.glyph);
+      renderPanel();
+      openDialog();
+      const element = dialog();
+      const nativeClose = element.close.bind(element);
+      const order: string[] = [];
+      vi.spyOn(element, 'close').mockImplementation((returnValue?: string) => {
+        customButton().focus(); // the browser's own restoration, inside close()
+        order.push(`focus restored: ${document.activeElement === customButton()}`);
+        nativeClose(returnValue);
+      });
+      element.addEventListener('close', () => order.push('close event'));
+
+      close();
+      expect(dialog().open).toBe(false);
+      expect(order).toEqual(['focus restored: true', 'close event']);
+      expect(document.activeElement).toBe(customButton());
+      // Give a tooltip time to open, if either focus wrongly opened it
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(tileTooltip()).toBeNull();
+
+      // Once the dialog is closed, the user's own keyboard focus and hover show it again
+      act(() => customButton().blur());
+      act(() => customButton().focus());
+      await shown(tileTooltip, 'Glyphs: #FFFFFF Background: #000000');
+      act(() => customButton().blur());
+      await vi.waitFor(() => expect(tileTooltip()).toBeNull());
+      fireEvent.mouseEnter(customButton());
+      await shown(tileTooltip, 'Glyphs: #FFFFFF Background: #000000');
     });
   });
 });

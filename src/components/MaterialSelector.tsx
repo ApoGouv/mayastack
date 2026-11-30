@@ -12,6 +12,12 @@ import {
 } from "@utils/materials";
 import { Check } from "@components/icons/Check";
 import CustomMaterialDialog from "@components/CustomMaterialDialog";
+import { isFocusVisible, TOOLTIP_CLASS } from "@hooks/useHintTooltip";
+
+/** What the Custom tile's tooltip and description say while a preset is current (CP3c) */
+const CUSTOM_INVITATION = "Create your own stela colours";
+/** ...and while the applied colours are translucent (possible until S5b's CP4 removes the pickers) */
+const CUSTOM_TRANSLUCENT = "Custom colours with transparency";
 
 /**
  * A material's two colours as exact hex, each on its own labelled line: the content of the presets'
@@ -49,18 +55,23 @@ function ColourLine({ part, label, color }: { part: "background" | "glyph"; labe
   );
 }
 
-/** Whether an element's focus is shown (`:focus-visible`), as where the selector is unsupported */
-const isFocusVisible = (element: Element) => {
-  try {
-    return element.matches(":focus-visible");
-  } catch {
-    return true;
-  }
-};
+/** A tile the shared tooltip can show for: a preset's, or the Custom tile's */
+type TileId = MaterialPresetId | "custom";
 
-/** The preset a tooltip anchor (a preset's tile) stands for, by its `data-material-tile` id */
+/** The preset a tooltip anchor (a preset's tile) stands for, by its `data-material-tooltip-anchor` id */
 const presetOfTile = (tile: Element | null) =>
-  MATERIAL_PRESETS.find((preset) => preset.id === tile?.getAttribute("data-material-tile")) ?? null;
+  MATERIAL_PRESETS.find((preset) => preset.id === tile?.getAttribute("data-material-tooltip-anchor")) ?? null;
+
+/**
+ * What the Custom tile's tooltip and description say, from the applied colours alone: the custom
+ * pair's colours; the invitation while a preset is current; or, for translucent colours, which no
+ * material can have, that they are translucent
+ */
+function CustomTileText({ applied, isCustom }: { applied: Material; isCustom: boolean }) {
+  if (!isCustom) return <>{CUSTOM_INVITATION}</>;
+  if (!isMaterial(applied)) return <>{CUSTOM_TRANSLUCENT}</>;
+  return <MaterialColours background={applied.background} glyph={applied.glyph} />;
+}
 
 // The selected tile: the theme selector's accent treatment (an accent-fg ring on the accent tint),
 // with a check beside it, so selection never relies on colour alone. Rings are box shadows, which
@@ -110,14 +121,22 @@ function SelectedCheck() {
  * The Custom tile is a button, not a radio, outside the radio group, so the arrow keys never
  * reach or trigger it (UI-15 S5b). It opens the Custom Material dialog, and shows when the current
  * material is Custom, with that applied pair's swatch (CP3b): derived from the applied colours
- * alone, never the dialog's draft, so choosing a preset returns it to its neutral placeholder. Focus returns to it whenever the dialog closes, explicitly, as a click (in
- * Safari) may not have focused it. The colour pickers below stay until S5b removes them.
+ * alone, never the dialog's draft, so choosing a preset returns it to its neutral placeholder.
+ * Focus returns to it whenever the dialog closes, explicitly, as a click (in Safari) may not have
+ * focused it. The colour pickers below stay until S5b removes them.
  *
  * Each preset's tile has a tooltip with its exact Glyphs and Background colours, on hover and on
  * keyboard focus, closed by Escape: one shared tooltip, anchored on the tile. It never takes the
  * pointer, so clicks reach the tiles. Each radio is also described by the same text, kept in the
  * page (outside the label, so the radio's name stays the preset's name alone), whether or not the
- * tooltip is open. The Custom tile has neither.
+ * tooltip is open.
+ *
+ * The Custom tile shares that tooltip (CP3c), and is described by the same text: the applied
+ * custom pair's colours, or, while a preset is current, an invitation to create one, from the
+ * applied colours alone. Its tooltip is anchored on an element inside it, hidden from assistive
+ * technology, so react-tooltip does not describe the button a second time. Opening the dialog
+ * closes it, and the focus returned to the tile when the dialog closes, by the browser or
+ * explicitly, does not reopen it.
  *
  * The tooltip is opened and closed from the tiles' own hover and focus events, through its
  * imperative API, rather than by react-tooltip's delegated listeners: those ignore any hover or
@@ -135,20 +154,39 @@ export default function MaterialSelector() {
   const current = findMaterialPreset(applied);
   const isCustom = current === null;
 
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const customButtonRef = useRef<HTMLButtonElement>(null);
-  const closeDialog = () => {
-    setDialogOpen(false);
-    customButtonRef.current?.focus();
-  };
+  const customDescriptionId = `${name}-custom-colours`;
 
   const tooltipRef = useRef<TooltipRefProps>(null);
-  // The preset tiles under the pointer and holding keyboard focus, if any
-  const hovered = useRef<MaterialPresetId | null>(null);
-  const focused = useRef<MaterialPresetId | null>(null);
-  const showTooltipFor = (id: MaterialPresetId | null) => {
-    if (id) tooltipRef.current?.open({ anchorSelect: `[data-tooltip-id="${tooltipId}"][data-material-tile="${id}"]` });
+  // The tiles under the pointer and holding keyboard focus, if any
+  const hovered = useRef<TileId | null>(null);
+  const focused = useRef<TileId | null>(null);
+  const showTooltipFor = (id: TileId | null) => {
+    if (id) tooltipRef.current?.open({ anchorSelect: `[data-tooltip-id="${tooltipId}"][data-material-tooltip-anchor="${id}"]` });
     else tooltipRef.current?.close();
+  };
+
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const customButtonRef = useRef<HTMLButtonElement>(null);
+  /**
+   * Set from opening the dialog until its close handler has returned focus to the Custom tile, so
+   * that focus never opens the tile's tooltip: neither the browser's own restoration, which
+   * dialog.close() performs before the `close` event reaches closeDialog, nor closeDialog's
+   */
+  const dialogSession = useRef(false);
+  const openDialog = () => {
+    dialogSession.current = true;
+    hovered.current = null;
+    focused.current = null;
+    showTooltipFor(null);
+    setDialogOpen(true);
+  };
+  const closeDialog = () => {
+    setDialogOpen(false);
+    try {
+      customButtonRef.current?.focus();
+    } finally {
+      dialogSession.current = false;
+    }
   };
 
   // Escape closes the tooltip wherever focus is, without moving focus or the pointer
@@ -172,6 +210,7 @@ export default function MaterialSelector() {
               data-material-tile={preset.id}
               data-material-current={checked || undefined}
               data-tooltip-id={tooltipId}
+              data-material-tooltip-anchor={preset.id}
               onMouseEnter={() => {
                 hovered.current = preset.id;
                 showTooltipFor(preset.id);
@@ -216,18 +255,42 @@ export default function MaterialSelector() {
           aria-haspopup="dialog"
           data-material-tile="custom"
           data-material-current={isCustom || undefined}
-          onClick={() => setDialogOpen(true)}
+          aria-describedby={customDescriptionId}
+          onClick={openDialog}
+          onMouseEnter={() => {
+            hovered.current = "custom";
+            showTooltipFor("custom");
+          }}
+          onMouseLeave={() => {
+            hovered.current = null;
+            showTooltipFor(focused.current);
+          }}
+          onFocus={(event) => {
+            // Keyboard focus only, and not the focus returned to it as the dialog closes, by the
+            // browser or by closeDialog
+            if (dialogSession.current || !isFocusVisible(event.currentTarget)) return;
+            focused.current = "custom";
+            showTooltipFor("custom");
+          }}
+          onBlur={() => {
+            focused.current = null;
+            showTooltipFor(hovered.current);
+          }}
           className={`${TILE_CLASS} cursor-pointer focus-ring ${
             isCustom ? SELECTED_CLASS : "text-fg-muted hover:bg-surface-hover hover:text-fg"
           }`}
         >
-          {/* The applied custom pair, as the presets show theirs; otherwise (a preset, or
-              translucent colours from the panel's pickers until S5b's CP4) the neutral placeholder */}
-          {isCustom && isMaterial(applied) ? (
-            <MaterialSwatch material={applied} />
-          ) : (
-            <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
-          )}
+          {/* The tooltip's anchor: hidden from assistive technology, as the button is described
+              by the same text already. The applied custom pair, as the presets show theirs;
+              otherwise (a preset, or translucent colours from the panel's pickers until S5b's CP4)
+              the neutral placeholder */}
+          <span aria-hidden="true" data-tooltip-id={tooltipId} data-material-tooltip-anchor="custom" className="block w-full">
+            {isCustom && isMaterial(applied) ? (
+              <MaterialSwatch material={applied} />
+            ) : (
+              <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
+            )}
+          </span>
           <span>
             Custom
             {isCustom && <span className="sr-only"> (current material)</span>}
@@ -241,6 +304,9 @@ export default function MaterialSelector() {
           <MaterialColours background={preset.background} glyph={preset.glyph} />
         </span>
       ))}
+      <span id={customDescriptionId} className="sr-only">
+        <CustomTileText applied={applied} isCustom={isCustom} />
+      </span>
       {/* Not clickable: the pointer passes through it to the tiles. On a touch screen a tap opens
           it with the tile's selection (the browser's emulated hover and the radio's focus), and a
           tap elsewhere closes it */}
@@ -248,10 +314,13 @@ export default function MaterialSelector() {
         ref={tooltipRef}
         id={tooltipId}
         imperativeModeOnly
-        className="z-50 max-w-[min(24rem,calc(100vw-2rem))]! bg-inverse! text-on-inverse! text-sm! tabular-nums rounded! p-2!"
+        className={TOOLTIP_CLASS}
         place="top"
         offset={6}
         render={({ activeAnchor }) => {
+          if (activeAnchor?.getAttribute("data-material-tooltip-anchor") === "custom") {
+            return <CustomTileText applied={applied} isCustom={isCustom} />;
+          }
           const preset = presetOfTile(activeAnchor);
           return preset && <MaterialColours background={preset.background} glyph={preset.glyph} />;
         }}

@@ -1884,10 +1884,10 @@ test.describe('material selector (UI-15 S3)', () => {
 
       await page.mouse.move(0, 0);
       await expect(tooltip).toHaveCount(0);
-      // The Custom tile has none
+      // Changed deliberately in UI-15 S5b (CP3c): the Custom tile has its own. While a preset is
+      // current, it invites a custom material (not yet run: CP5)
       await customTile(page).hover();
-      await page.waitForTimeout(200);
-      await expect(tooltip).toHaveCount(0);
+      await expect(tooltip).toHaveText('Create your own stela colours');
     });
   }
 
@@ -4860,5 +4860,127 @@ test.describe('annotation label contrast', () => {
     // The default Limestone paper takes the light theme's tokens in the dark theme too
     expect(inks.light).toEqual([PREFERRED_INKS.light['fg-subtle'], PREFERRED_INKS.light['accent-fg']]);
     expect(inks.dark).toEqual(inks.light);
+  });
+});
+
+// UI-15 S5b, CP3c refinements (2026-11-30). Not yet run: browser verification is pending CP5
+test.describe('Custom Material dialog preview layout (UI-15 S5b, CP3c refinements)', () => {
+  const VIEWPORTS = [
+    { width: 320, height: 568 },
+    { width: 360, height: 640 },
+    { width: 375, height: 667 },
+    { width: 390, height: 844 },
+    { width: 1280, height: 800 },
+    { width: 1280, height: 600 },
+  ];
+
+  for (const viewport of VIEWPORTS) {
+    test(`fits the whole numeral without scrolling, with Random colours clear of it, at ${viewport.width} × ${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('./');
+      await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+      const dialog = page.getByRole('dialog');
+      const preview = dialog.getByRole('group', { name: 'Preview' });
+      await expect(preview).toBeVisible();
+      const random = dialog.getByRole('button', { name: 'Random colours' });
+      await expect(random).toBeVisible();
+
+      const layout = await preview.evaluate((group) => {
+        const box = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const svg = group.querySelector('svg.mep-svg')!;
+        const glyphs = [...svg.querySelectorAll('g[data-digit-index]')].map(box);
+        const button = group.parentElement!.querySelector('button[aria-label="Random colours"]')!;
+        return {
+          group: box(group),
+          scroll: { width: group.scrollWidth, height: group.scrollHeight, clientWidth: group.clientWidth, clientHeight: group.clientHeight },
+          svg: box(svg),
+          svgAttributes: [svg.getAttribute('width'), svg.getAttribute('height'), svg.getAttribute('viewBox')],
+          glyphs: {
+            count: glyphs.length,
+            left: Math.min(...glyphs.map((g) => g.left)),
+            top: Math.min(...glyphs.map((g) => g.top)),
+            right: Math.max(...glyphs.map((g) => g.right)),
+            bottom: Math.max(...glyphs.map((g) => g.bottom)),
+          },
+          button: box(button),
+        };
+      });
+
+      // No scrolling either way: the numeral is scaled to fit, not clipped
+      expect(layout.scroll.width).toBeLessThanOrEqual(layout.scroll.clientWidth);
+      expect(layout.scroll.height).toBeLessThanOrEqual(layout.scroll.clientHeight);
+      // The SVG itself is unchanged, and shown whole, inside the preview, in its own proportions
+      expect(layout.svgAttributes).toEqual(['350', '240', '0 0 350 240']);
+      expect(layout.svg.left).toBeGreaterThanOrEqual(layout.group.left - 0.5);
+      expect(layout.svg.right).toBeLessThanOrEqual(layout.group.right + 0.5);
+      expect(layout.svg.top).toBeGreaterThanOrEqual(layout.group.top - 0.5);
+      expect(layout.svg.bottom).toBeLessThanOrEqual(layout.group.bottom + 0.5);
+      expect(layout.svg.width / layout.svg.height).toBeCloseTo(350 / 240, 2);
+      // At 100% wherever the preview has room for 350 × 240
+      if (viewport.height >= 800 && viewport.width >= 390) {
+        expect(layout.svg.width).toBeCloseTo(350, 0);
+        expect(layout.svg.height).toBeCloseTo(240, 0);
+      }
+      // All three stacks visible
+      expect(layout.glyphs.count).toBe(3);
+      expect(layout.glyphs.top).toBeGreaterThanOrEqual(layout.group.top - 0.5);
+      expect(layout.glyphs.bottom).toBeLessThanOrEqual(layout.group.bottom + 0.5);
+
+      // Random colours: 36 px, 8 px in from the preview's lower-right corner, inside it
+      expect(layout.button.width).toBeCloseTo(36, 0);
+      expect(layout.button.height).toBeCloseTo(36, 0);
+      expect(layout.button.right).toBeCloseTo(layout.group.right - 8, 0);
+      expect(layout.button.bottom).toBeCloseTo(layout.group.bottom - 8, 0);
+      // Clear of every glyph
+      const overlaps =
+        layout.button.left < layout.glyphs.right &&
+        layout.button.right > layout.glyphs.left &&
+        layout.button.top < layout.glyphs.bottom &&
+        layout.button.bottom > layout.glyphs.top;
+      expect(overlaps).toBe(false);
+      expect(layout.button.left - layout.glyphs.right).toBeGreaterThan(40);
+
+      // Operable from the keyboard: after the preview in Tab order, its press announced once
+      await preview.focus();
+      await page.keyboard.press('Tab');
+      await expect(random).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(dialog.locator('[data-random-announcement]')).toHaveText(/^Random colours: glyph #[0-9A-F]{6}, background #[0-9A-F]{6}\.$/);
+      await expect(dialog).toBeVisible();
+    });
+  }
+
+  test('opens the adjustment hint from its label and icon, never the switch itself; keyboard focus still opens it', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('./');
+    await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+    const dialog = page.getByRole('dialog');
+    const toggle = dialog.getByRole('switch', { name: 'Adjust to meet contrast' });
+    const hint = dialog.getByRole('tooltip');
+    const HINT = 'When enabled, colours chosen outside the valid contrast area are automatically adjusted to a nearby colour that meets the 3:1 contrast minimum.';
+    await expect(toggle).toBeFocused();
+    await expect(hint).toHaveCount(0);
+
+    await toggle.hover();
+    await page.waitForTimeout(200);
+    await expect(hint).toHaveCount(0);
+    await dialog.getByText('Adjust to meet contrast', { exact: true }).hover();
+    await expect(hint).toHaveText(HINT);
+    await toggle.hover();
+    await expect(hint).toHaveCount(0);
+    await toggle.locator('xpath=..').locator('[data-hint-icon]').hover();
+    await expect(hint).toHaveText(HINT);
+
+    await page.mouse.move(0, 0);
+    await expect(hint).toHaveCount(0);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await expect(hint).toHaveText(HINT);
   });
 });

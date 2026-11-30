@@ -1671,3 +1671,78 @@ describe('ColorField: unresolved hex text (UI-15 S5b, CP2)', () => {
     expect(reports).toEqual([true]);
   });
 });
+
+describe('ColorField: hex indicator (UI-15 S5b, CP3c)', () => {
+  const swatch = (role: Role) => hex(role).parentElement!.querySelector<HTMLElement>('[data-hex-swatch]');
+  /** The swatch's fill as hex, however the DOM reports it */
+  const fill = (role: Role) => {
+    const value = swatch(role)!.style.backgroundColor;
+    const rgb = value.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    return rgb ? formatHexColor({ r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]) }) : value.toUpperCase();
+  };
+
+  it('shows the colour of the hex text, decorative, inside the input, taking no pointer', () => {
+    setup();
+    expect(fill('background')).toBe('#000080');
+    expect(fill('glyph')).toBe('#FFFFFF');
+    const indicator = swatch('background')!;
+    expect(indicator.getAttribute('aria-hidden')).toBe('true');
+    expect(indicator.textContent).toBe('');
+    expect(indicator.className).toContain('pointer-events-none');
+    expect(indicator.className).toContain('absolute');
+    // Clear of the inset focus outline, with the text padded past it
+    expect(indicator.className).toContain('left-2');
+    expect(hex('background').className).toContain('pl-8');
+    expect(hex('background').className).toContain('focus-ring-inset');
+    // The input's name and description are unchanged
+    expect(hex('background').labels?.[0]?.textContent).toBe('Hex');
+    expect(hex('background').hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['incomplete', '#12'],
+    ['five digits', '#12345'],
+    ['seven digits', '#1234567'],
+    ['not hexadecimal', '#GGGGGG'],
+    ['with spaces', ' #123456'],
+  ])('is hidden for %s text, never showing the accepted colour behind it', (_, text) => {
+    setup();
+    focus(hex('background'));
+    type('background', text);
+    expect(swatch('background')).toBeNull();
+    blur(hex('background'));
+    // Still hidden while the invalid text and its error stay
+    expect(hexErrorElement('background')).not.toBeNull();
+    expect(swatch('background')).toBeNull();
+  });
+
+  it('shows a valid typed colour at once, even one that is rejected or written without # in lower case', () => {
+    const { editor } = setup();
+    focus(hex('background'));
+    type('background', '#FFFFFF'); // white under white: rejected
+    expect(statusLine('background').textContent).toBe(REJECTED.background);
+    expect(editor().draft.background).toEqual(NAVY);
+    expect(fill('background')).toBe('#FFFFFF');
+    type('background', '1a2b3c');
+    expect(fill('background')).toBe('#1A2B3C');
+    type('background', '1a2b3');
+    expect(swatch('background')).toBeNull();
+  });
+
+  it('follows the accepted colour, a reset and a replacement, with the input padded the same throughout', () => {
+    const { editor } = setup();
+    const padding = hex('background').className;
+    move('background', 'Brightness', 30);
+    expect(fill('background')).toBe(hex('background').value);
+    act(() => editor().replaceDraft({ background: BLACK, glyph: WHITE }));
+    expect(fill('background')).toBe('#000000');
+    focus(hex('background'));
+    type('background', '#12');
+    expect(swatch('background')).toBeNull();
+    act(() => editor().resetToBaseline());
+    expect(hex('background').value).toBe('#000080');
+    expect(fill('background')).toBe('#000080');
+    expect(hex('background').className).toBe(padding);
+  });
+});
