@@ -103,9 +103,10 @@ describe('MaterialSelector (UI-15 S3)', () => {
     for (const { name } of PRESETS) expect(within(materialGroup()).getByRole('radio', { name })).not.toBeNull();
     // One group: arrow keys move between these four only
     expect(new Set(radios().map((radio) => radio.name)).size).toBe(1);
-    // Before the colour pickers, which stay in the panel
-    const picker = within(exported).getByRole('button', { name: 'Background color:' });
-    expect(materialGroup().compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Before Show Grid (changed in UI-15 S5b CP4: the colour pickers that followed it are gone)
+    const grid = within(exported).getByRole('switch', { name: 'Show Grid:' });
+    expect(materialGroup().compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(exported).queryByRole('button', { name: 'Background color:' })).toBeNull();
   });
 
   // Changed deliberately in UI-15 S5b (CP1): the status-only tile is now the dialog's button

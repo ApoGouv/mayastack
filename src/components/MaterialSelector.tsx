@@ -16,7 +16,11 @@ import { isFocusVisible, TOOLTIP_CLASS } from "@hooks/useHintTooltip";
 
 /** What the Custom tile's tooltip and description say while a preset is current (CP3c) */
 const CUSTOM_INVITATION = "Create your own stela colours";
-/** ...and while the applied colours are translucent (possible until S5b's CP4 removes the pickers) */
+/**
+ * ...and while the applied colours are translucent. Since S5b's CP4 removed the panel's colour
+ * pickers, no control sets such colours, and a saved translucent pair is not restored: kept,
+ * defensively, while the context still accepts them (until S5c removes that runtime path)
+ */
 const CUSTOM_TRANSLUCENT = "Custom colours with transparency";
 
 /**
@@ -123,7 +127,7 @@ function SelectedCheck() {
  * material is Custom, with that applied pair's swatch (CP3b): derived from the applied colours
  * alone, never the dialog's draft, so choosing a preset returns it to its neutral placeholder.
  * Focus returns to it whenever the dialog closes, explicitly, as a click (in Safari) may not have
- * focused it. The colour pickers below stay until S5b removes them.
+ * focused it. The colour pickers that followed it were removed in S5b's CP4.
  *
  * Each preset's tile has a tooltip with its exact Glyphs and Background colours, on hover and on
  * keyboard focus, closed by Escape: one shared tooltip, anchored on the tile. It never takes the
@@ -149,7 +153,8 @@ export default function MaterialSelector() {
   const name = useId();
   const tooltipId = useId();
   const descriptionId = (preset: MaterialPreset) => `${name}-${preset.id}-colours`;
-  // Never throws: a translucent runtime colour (from the pickers) simply matches no preset
+  // Never throws: a translucent runtime colour (which the context still accepts until S5c, though
+  // no control sets one since CP4) simply matches no preset
   const applied = { background: backgroundColor, glyph: glyphColor };
   const current = findMaterialPreset(applied);
   const isCustom = current === null;
@@ -282,8 +287,8 @@ export default function MaterialSelector() {
         >
           {/* The tooltip's anchor: hidden from assistive technology, as the button is described
               by the same text already. The applied custom pair, as the presets show theirs;
-              otherwise (a preset, or translucent colours from the panel's pickers until S5b's CP4)
-              the neutral placeholder */}
+              otherwise (a preset, or translucent runtime colours, which no control sets since
+              S5b's CP4) the neutral placeholder */}
           <span aria-hidden="true" data-tooltip-id={tooltipId} data-material-tooltip-anchor="custom" className="block w-full">
             {isCustom && isMaterial(applied) ? (
               <MaterialSwatch material={applied} />

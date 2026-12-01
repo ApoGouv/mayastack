@@ -51,6 +51,25 @@ function watchWrites() {
   return writes;
 }
 
+describe('DisplaySettings exported appearance (UI-15 S5b, CP4)', () => {
+  it('has no colour pickers: the material is chosen in the material selector, and Show Grid follows it', () => {
+    renderPanel();
+    const exported = within(panel()).getByRole('group', { name: 'Exported appearance' });
+    // The two colour pickers, and their popover, are gone
+    expect(within(panel()).queryByRole('button', { name: 'Background color:' })).toBeNull();
+    expect(within(panel()).queryByRole('button', { name: 'Glyph color:' })).toBeNull();
+    expect(panel().querySelector('.react-colorful, .color-preview, [aria-haspopup="dialog"]:not([data-material-tile="custom"])')).toBeNull();
+    // What remains: the material selector, with its Custom button, then Show Grid
+    const material = within(exported).getByRole('group', { name: 'Material' });
+    const custom = within(material).getByRole('button', { name: /^Custom/ });
+    const grid = within(exported).getByRole('switch', { name: 'Show Grid:' });
+    expect(material.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The only buttons in it are the Custom button; the switches are Show Grid alone
+    expect(within(exported).getAllByRole('button')).toEqual([custom]);
+    expect(within(exported).getAllByRole('switch')).toEqual([grid]);
+  });
+});
+
 describe('DisplaySettings unsupported material notice (UI-15 S2)', () => {
   it('is not shown without saved colours', () => {
     renderPanel();
@@ -106,11 +125,12 @@ describe('DisplaySettings unsupported material notice (UI-15 S2)', () => {
     renderPanel();
     const writes = watchWrites();
 
-    const backgroundTrigger = within(panel()).getByRole('button', { name: 'Background color:' });
-    backgroundTrigger.focus();
+    // Changed in UI-15 S5b CP4: another control of the panel, now that its colour pickers are gone
+    const gridSwitch = within(panel()).getByRole('switch', { name: 'Show Grid:' });
+    gridSwitch.focus();
     fireEvent.click(dismissButton()!);
     expect(notice()).toBeNull();
-    expect(document.activeElement).toBe(backgroundTrigger);
+    expect(document.activeElement).toBe(gridSwitch);
     expect(writes).toEqual([]);
   });
 

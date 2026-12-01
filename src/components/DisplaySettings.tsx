@@ -1,16 +1,11 @@
 import { useId, useRef, type MouseEvent } from "react";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
-import ColorPicker from "@components/inputs/ColorPicker";
 import ToggleSwitch from "@/components/inputs/ToggleSwitch";
 import MaterialSelector from "@components/MaterialSelector";
 import { Close } from "@components/icons/Close";
 
 export default function DisplaySettings() {
   const {
-    backgroundColor,
-    setBackgroundColor,
-    glyphColor,
-    setGlyphColor,
     unsupportedMaterialNotice,
     dismissUnsupportedMaterialNotice,
     showGrid,
@@ -56,25 +51,12 @@ export default function DisplaySettings() {
           </button>
         </div>
       )}
-      {/* What the exported SVG and PNG show */}
+      {/* What the exported SVG and PNG show. The material's colours are chosen in the material
+          selector, a preset or Custom (its dialog), since UI-15 S5b CP4 removed the two colour pickers */}
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium text-fg-muted">Exported appearance</legend>
         <MaterialSelector />
         <div className="flex flex-wrap items-center gap-4">
-          <ColorPicker
-            id="background-color-picker-button"
-            label="Background color:"
-            value={backgroundColor}
-            onChange={setBackgroundColor}
-            showValue={false}
-          />
-          <ColorPicker
-            id="glyph-color-picker-button"
-            label="Glyph color:"
-            value={glyphColor}
-            onChange={setGlyphColor}
-            showValue={false}
-          />
           <ToggleSwitch
             label="Show Grid:"
             value={showGrid}

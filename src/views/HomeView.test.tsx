@@ -1069,10 +1069,12 @@ describe('HomeView tier guides', () => {
     expect(panel.tagName).toBe('FIELDSET');
     expect(screen.queryByRole('group', { name: 'SVG Display Settings' })).toBeNull();
 
-    // The exported appearance keeps its controls; the guides are a group of their own
+    // The exported appearance keeps its controls; the guides are a group of their own. Changed in
+    // UI-15 S5b CP4: the material selector chooses the colours, as the colour pickers did
     expect(exported.contains(gridSwitch())).toBe(true);
-    expect(exported.contains(screen.getByText('Background color:'))).toBe(true);
-    expect(exported.contains(screen.getByText('Glyph color:'))).toBe(true);
+    expect(exported.contains(within(exported).getByRole('group', { name: 'Material' }))).toBe(true);
+    expect(screen.queryByText('Background color:')).toBeNull();
+    expect(screen.queryByText('Glyph color:')).toBeNull();
     expect(within(exported).getAllByRole('switch')).toEqual([gridSwitch()]);
     expect(within(guides).getAllByRole('switch')).toEqual([bandsSwitch(), hairlinesSwitch(), annotationsSwitch()]);
 

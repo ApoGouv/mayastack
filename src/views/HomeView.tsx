@@ -315,10 +315,11 @@ export default function HomeView() {
         </div>
 
         {/* Left, under the base-20 card: Display Settings. Below sm it is the last card, with the floating
-            Export trigger in the corner of the screen (bottom-4, 40px tall): the margin lets it and
-            its colour popovers, which reach below it, scroll clear of the trigger */}
+            Export trigger in the corner of the screen (bottom-4, 40px tall): the margin lets it
+            scroll clear of the trigger (it once also cleared the colour pickers' popovers, removed
+            in UI-15 S5b's CP4) */}
         <div className="bg-surface rounded-lg p-4 shadow-sm dark:shadow-none mb-20 sm:mb-0 lg:col-span-5 lg:col-start-1 lg:row-start-3">
-          {/* Color pickers and grid toggle */}
+          {/* The material selector, the grid toggle and the viewer guides */}
           <DisplaySettings />
         </div>
       </div>

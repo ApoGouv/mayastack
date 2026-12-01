@@ -460,8 +460,9 @@ describe('DisplaySettingsProvider colours', () => {
     expect(second.settings().unsupportedMaterialNotice).toBe(false);
   });
 
-  // Until the colour pickers become opaque-only (UI-15 S4/S5), a translucent colour still applies
-  // for the visit, and is saved, but a translucent pair is not restored
+  // Until S5c removes the runtime translucent path, a translucent colour still applies for the
+  // visit, and is saved, but a translucent pair is not restored (since UI-15 S5b CP4 no control in
+  // the panel sets one: the context's setters do, here)
   it('applies and saves a translucent colour for the visit, but replaces the pair with Limestone on the next load', () => {
     const first = renderProbe();
     act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 0.44 }));
@@ -476,26 +477,12 @@ describe('DisplaySettingsProvider colours', () => {
     expect(second.settings().unsupportedMaterialNotice).toBe(true);
   });
 
-  it('saves a colour chosen with the colour picker, alpha included, with the other colour', () => {
-    vi.useFakeTimers();
-    render(
-      <DisplaySettingsProvider>
-        <DisplaySettings />
-      </DisplaySettingsProvider>
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Glyph color:' }));
-    // react-colorful moves its sliders with the arrow keys: right (39) and left (37)
-    fireEvent.keyDown(screen.getByRole('slider', { name: 'Color' }), { keyCode: 39 });
-    fireEvent.keyDown(screen.getByRole('slider', { name: 'Alpha' }), { keyCode: 37 });
-    expect(stored(GLYPH_COLOR_KEY)).toBeNull();
-
-    act(() => vi.advanceTimersByTime(300));
-    const saved = storedColor(GLYPH_COLOR_KEY);
-    expect(saved.a).toBe(0.95);
-    expect(Object.keys(saved).sort()).toEqual(['a', 'b', 'g', 'r']);
-    // The background is saved with it, unchanged, so that the pair is complete
-    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual(DEFAULT_BACKGROUND);
-  });
+  // Retired in UI-15 S5b CP4: "saves a colour chosen with the colour picker, alpha included, with
+  // the other colour" drove the settings panel's colour picker, which CP4 removed. Its parts stay
+  // covered: a colour change saved 300 ms later as a pair, alpha included, by "applies each change at
+  // once, and saves only the latest colour of each" above; a translucent colour saved for the visit by
+  // "applies and saves a translucent colour for the visit"; and the panel's own controls saving a pair
+  // by MaterialSelector.test.tsx (a preset) and CustomMaterialDialog.test.tsx (Apply)
 });
 
 // UI-15 S1: the background and glyph colours are read, applied and saved as one pair

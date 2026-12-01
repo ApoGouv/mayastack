@@ -70,16 +70,21 @@ async function exportFile(page: Page, format: 'svg' | 'png') {
 const pngSize = (png: Buffer) => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
 
 /**
- * Lowers a colour's alpha with its colour picker, as a user does: 0.05 per arrow key, then closes
- * the picker. Only opaque pairs are restored from storage (UI-15), so a translucent colour is set
- * this way, for the visit. Callers check the exact colour it gives before relying on it.
+ * Applies colours in the Custom Material dialog, as a user does (UI-15 S5b CP4, replacing the
+ * settings panel's colour pickers): opens it from the Custom button, types each hex value in turn,
+ * then Apply. A colour typed is proposed against the other colour as it then stands, and is
+ * rejected below 3:1 (adjustment is off), so callers give an order in which each meets 3:1. The
+ * applied colours are opaque: no control sets a translucent colour since CP4.
  */
-async function lowerAlphaWithPicker(page: Page, label: 'Background color:' | 'Glyph color:', steps: number) {
-  await page.getByRole('button', { name: label }).click();
-  const alpha = page.getByRole('slider', { name: 'Alpha' });
-  for (let i = 0; i < steps; i++) await alpha.press('ArrowLeft');
-  await page.keyboard.press('Escape');
-  await expect(alpha).toHaveCount(0);
+async function applyCustomColours(page: Page, colours: readonly (readonly ['Glyph colour' | 'Background colour', string])[]) {
+  await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+  const dialog = page.getByRole('dialog', { name: 'Custom material' });
+  await expect(dialog).toBeVisible();
+  for (const [field, hex] of colours) {
+    await dialog.getByRole('group', { name: field }).getByRole('textbox', { name: 'Hex' }).fill(hex);
+  }
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(dialog).toHaveCount(0);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -1550,11 +1555,15 @@ test.describe('browser storage', () => {
     await expect(grid).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByRole('button', { name: '📦 Export' })).toBeVisible();
 
-    // Colours too, including the save that waits for the picker to settle, which fails quietly
+    // Colours too, including the save that waits 300 ms, which fails quietly. Changed in UI-15 S5b
+    // CP4: chosen with a material preset, as the colour pickers are gone (not yet run: CP5)
     await page.clock.install();
-    await page.getByRole('button', { name: 'Glyph color:' }).click();
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
-    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /rgba\(20, 23, 29, 0\.95\)/);
+    await page
+      .getByRole('group', { name: 'Stela Material & Glyph Settings' })
+      .locator('[data-material-tile="dark-stela"]')
+      .click();
+    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /color: rgb\(242, 202, 80\)/);
+    await expect(page.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(29, 32, 38, 1)');
     await page.clock.runFor(300);
     expect(errors).toEqual([]);
   });
@@ -1654,7 +1663,10 @@ test.describe('browser storage', () => {
     await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeChecked();
   });
 
-  test('saves colours chosen with the picker once they settle, or at once when the page is left', async ({ page }) => {
+  // Changed in UI-15 S5b CP4: the colours are applied in the Custom Material dialog, as the settings
+  // panel's colour pickers are gone ("saves colours chosen with the picker once they settle, or at
+  // once when the page is left"). Not yet run: CP5
+  test('saves colours applied in the Custom Material dialog 300 ms later, or at once when the page is left', async ({ page }) => {
     // Paused, timers stand still until the test moves them, so only leaving the page can save a
     // waiting colour
     await page.clock.install();
@@ -1664,30 +1676,26 @@ test.describe('browser storage', () => {
     const saved = () =>
       page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
 
-    // The background colour: saved 300 ms after the last change, with the glyph colour, as a pair
-    await page.getByRole('button', { name: 'Background color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
+    // The background colour, over Limestone's glyph: saved 300 ms after Apply, with the glyph
+    // colour, as a pair
+    await applyCustomColours(page, [['Background colour', '#D9E4F0']]);
     await page.clock.runFor(299);
     expect(await saved()).toEqual([null, null]);
     await page.clock.runFor(1);
     const [background, glyph] = await saved();
-    expect(JSON.parse(background!)).toMatchObject({ a: 1 });
-    expect(JSON.parse(background!)).not.toEqual({ r: 250, g: 248, b: 245, a: 1 });
-    expect(JSON.parse(glyph!)).toEqual({ r: 20, g: 23, b: 29, a: 1 });
-    await page.keyboard.press('Escape');
+    expect(background).toBe('{"r":217,"g":228,"b":240,"a":1}');
+    expect(glyph).toBe('{"r":20,"g":23,"b":29,"a":1}');
 
-    // The glyph colour (brighter): left waiting, then saved with the background by the reload
-    await page.getByRole('button', { name: 'Glyph color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowUp');
+    // The glyph colour (dark red): left waiting, then saved with the background by the reload
+    await applyCustomColours(page, [['Glyph colour', '#5A1E14']]);
     expect(await saved()).toEqual([background, glyph]);
     const chosen = await renderedColours(page);
-    expect(chosen.glyph).not.toBe('rgb(20, 23, 29)');
+    expect(chosen).toEqual({ glyph: 'rgb(90, 30, 20)', background: 'rgba(217, 228, 240, 1)' });
 
     await page.reload();
     const [restoredBackground, restoredGlyph] = await saved();
     expect(restoredBackground).toBe(background);
-    expect(JSON.parse(restoredGlyph!)).toMatchObject({ a: 1 });
-    expect(restoredGlyph).not.toBe(glyph);
+    expect(restoredGlyph).toBe('{"r":90,"g":30,"b":20,"a":1}');
     expect(await renderedColours(page)).toEqual(chosen);
     // The export uses the restored colours
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
@@ -1758,9 +1766,10 @@ test.describe('material selector (UI-15 S3)', () => {
     await page.keyboard.press('Tab');
     await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    // And on to the colour pickers, which follow until S5b removes them
+    // And on to Show Grid (changed in UI-15 S5b CP4: the colour pickers that came between are
+    // gone; not yet run: CP5)
     await page.keyboard.press('Tab');
-    await expect(settingsPanel(page).getByRole('button', { name: 'Background color:', exact: true })).toBeFocused();
+    await expect(settingsPanel(page).getByRole('switch', { name: 'Show Grid:' })).toBeFocused();
   });
 
   test('saves the chosen preset in the existing format and keeps it selected after a reload', async ({ page }) => {
@@ -1772,10 +1781,12 @@ test.describe('material selector (UI-15 S3)', () => {
     expect(await renderedColours(page)).toEqual(DARK_STELA_COLOURS);
   });
 
-  test('shows Custom, with no preset checked, once a colour picker changes the pair', async ({ page }) => {
-    await page.getByRole('button', { name: 'Background color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
-    await page.keyboard.press('Escape');
+  // Changed in UI-15 S5b CP4: the pair is changed in the Custom Material dialog, as the colour
+  // pickers are gone ("shows Custom, with no preset checked, once a colour picker changes the
+  // pair"). Not yet run: CP5
+  test('shows Custom, with no preset checked, once the Custom Material dialog applies a pair that matches no preset', async ({ page }) => {
+    await applyCustomColours(page, [['Background colour', '#D9E4F0']]);
+    expect(await renderedColours(page)).toEqual({ glyph: LIMESTONE_COLOURS.glyph, background: 'rgba(217, 228, 240, 1)' });
 
     expect(await checkedPresets(page)).toEqual([]);
     await expect(customTile(page)).toHaveAttribute('data-material-current', 'true');
@@ -2288,27 +2299,29 @@ test.describe('screen-only tier guides', () => {
     }
   });
 
-  for (const [name, background, theme] of [
-    ['white', { r: 255, g: 255, b: 255, a: 1 }, 'light'],
-    ['white in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark'],
-    ['mid grey', { r: 119, g: 119, b: 119, a: 1 }, 'light'],
-    ['navy', { r: 20, g: 40, b: 90, a: 1 }, 'light'],
-    ['black', { r: 0, g: 0, b: 0, a: 1 }, 'dark'],
-    ['transparent, over the light canvas', { r: 0, g: 0, b: 0, a: 0 }, 'light'],
-    ['transparent, over the dark canvas', { r: 0, g: 0, b: 0, a: 0 }, 'dark'],
+  // Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the two transparent-background cases
+  // ("transparent, over the light canvas" and "over the dark canvas"), which set alpha 0 with the
+  // settings panel's colour picker. No control sets a translucent colour since CP4, and a saved
+  // translucent pair is not restored, so a browser cannot reach them; compositing a translucent
+  // background over the viewer's backdrop stays covered in src/utils/guideColors.test.ts. Each case
+  // now also gives the glyph colour it applies in the Custom Material dialog: one meeting 3:1
+  // against its background, so that Apply accepts it
+  for (const [name, background, theme, glyph] of [
+    ['white', { r: 255, g: 255, b: 255, a: 1 }, 'light', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['white in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['mid grey', { r: 119, g: 119, b: 119, a: 1 }, 'light', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['navy', { r: 20, g: 40, b: 90, a: 1 }, 'light', { hex: '#FFFFFF', css: 'rgb(255, 255, 255)' }],
+    ['black', { r: 0, g: 0, b: 0, a: 1 }, 'dark', { hex: '#FFFFFF', css: 'rgb(255, 255, 255)' }],
   ] as const) {
     test(`adapt their colours to a ${name} background: hairlines at 3:1, subtle cards`, async ({ page }) => {
-      // Saved as an opaque pair; only opaque pairs are restored, so a transparent background is
-      // then set with the picker, for the visit
       await openWith(page, {
         ...BOTH_ON,
         'mayastack:theme': theme,
-        'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+        'mayastack:backgroundColor': JSON.stringify(background),
         'mayastack:glyphColor': '{"r":212,"g":175,"b":55,"a":1}',
       });
       await showNumber(page, FIVE_TIERS);
       const svg = viewerGroup(page).locator('svg.mep-svg');
-      if (background.a === 0) await lowerAlphaWithPicker(page, 'Background color:', 20);
       await expect(svg.locator('rect').first()).toHaveAttribute('fill', `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`);
       await page.mouse.move(0, 0); // no card hovered
       const colours = (locator: ReturnType<typeof bands>) =>
@@ -2327,12 +2340,12 @@ test.describe('screen-only tier guides', () => {
       expect(contrast(card, shown)).toBeGreaterThanOrEqual(1.24);
       expect(contrast(card, shown)).toBeLessThan(1.27);
 
-      // The glyph colour plays no part: changed with its picker (darker), for the visit
+      // The glyph colour plays no part: changed alone in the Custom Material dialog, the background
+      // kept exactly
       await expect(svg).toHaveAttribute('style', /color: rgb\(212, 175, 55\)/);
-      await page.getByRole('button', { name: 'Glyph color:' }).click();
-      await page.getByRole('slider', { name: 'Color' }).press('ArrowDown');
-      await page.keyboard.press('Escape');
-      await expect(svg).not.toHaveAttribute('style', /color: rgb\(212, 175, 55\)/);
+      await applyCustomColours(page, [['Glyph colour', glyph.hex]]);
+      await expect(svg).toHaveAttribute('style', `color: ${glyph.css};`);
+      await expect(svg.locator('rect').first()).toHaveAttribute('fill', `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`);
       await page.mouse.move(0, 0);
       expect(await colours(hairlines(page))).toEqual(lineColours);
       expect(await colours(bands(page))).toEqual(cardColours);
@@ -2519,19 +2532,20 @@ test.describe('screen-only tier guides', () => {
   });
 
   // The cards are behind the SVG, so the glyphs are drawn over them exactly as over the
-  // background: an opaque glyph keeps its colour, and a translucent one shows the card through it
-  for (const alpha of [1, 0.5]) {
+  // background: an opaque glyph keeps its colour, and a translucent one shows the card through it.
+  // Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the alpha 0.5 case, which set the glyph's
+  // alpha with the settings panel's colour picker; no control sets a translucent colour since CP4,
+  // and a saved translucent pair is not restored, so a browser cannot reach it. Painting a colour
+  // over another by its alpha stays covered in src/utils/guideColors.test.ts
+  for (const alpha of [1]) {
     test(`leave glyphs with an alpha of ${alpha} drawn over the cards, unchanged`, async ({ page }) => {
       const glyph = { r: 180, g: 40, b: 20 };
       const background = { r: 240, g: 230, b: 200 };
-      // Saved as an opaque pair; only opaque pairs are restored, so a translucent glyph colour is
-      // then set with the picker, for the visit (alpha 0.5: 10 steps of 0.05)
       await openWith(page, {
         'mayastack:glyphColor': JSON.stringify({ ...glyph, a: 1 }),
         'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
       });
       const viewer = await showNumber(page, FIVE_TIERS);
-      if (alpha < 1) await lowerAlphaWithPicker(page, 'Glyph color:', Math.round((1 - alpha) / 0.05));
       await expect(viewer.locator('svg.mep-svg')).toHaveAttribute(
         'style',
         `color: ${alpha === 1 ? `rgb(${glyph.r}, ${glyph.g}, ${glyph.b})` : `rgba(${glyph.r}, ${glyph.g}, ${glyph.b}, ${alpha})`};`
@@ -2763,7 +2777,8 @@ test.describe('screen-only tier guides', () => {
     // 1 × 20³: 4 tiers, 350 × 320 units; at 150%, 525 × 480 px, which with both paddings fits
     // the 1440 × 900 stage (686 × 620 px), centred, away from its inset shadow and the Export trigger
     const FOUR_TIERS = '8000';
-    const TRANSLUCENT = { r: 20, g: 40, b: 90, a: 0.35 };
+    // Changed in UI-15 S5b CP4: opaque (it was translucent, alpha 0.35, set with the colour picker)
+    const NAVY = { r: 20, g: 40, b: 90, a: 1 };
 
     /** The paper's and the zoom wrapper's boxes on screen, in CSS px */
     /** Once any zoom animation has ended: the final layout */
@@ -2918,21 +2933,22 @@ test.describe('screen-only tier guides', () => {
 
         for (const theme of themes) {
           test(`paints the background once across the padding and the SVG, with no seam, at 150% zoom, guides off and on (${theme})`, async ({ page }) => {
-            // Four pixel-by-pixel samplings at up to 200% display scaling, and a colour set with
-            // the picker: near the default 30 s when tests run in parallel
+            // Pixel-by-pixel samplings at up to 200% display scaling: near the default 30 s when
+            // tests run in parallel. Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the
+            // translucent background case, which set its alpha with the settings panel's colour
+            // picker; no control sets a translucent colour since CP4, and a saved translucent pair is
+            // not restored, so a browser cannot reach it (and a second paint of an opaque colour
+            // looks the same). The seam check stays, on the opaque background
             test.slow();
-            for (const [name, background] of [['translucent', TRANSLUCENT], ['opaque white', { r: 255, g: 255, b: 255, a: 1 }]] as const) {
-              // Saved as an opaque pair; only opaque pairs are restored, so the translucent
-              // background is then set with the picker, for the visit
+            for (const [name, background] of [['opaque white', { r: 255, g: 255, b: 255, a: 1 }]] as const) {
               await openWith(page, {
                 'mayastack:theme': theme,
-                'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+                'mayastack:backgroundColor': JSON.stringify(background),
                 'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
                 'mayastack:showPlaceTierGuides': 'false',
                 'mayastack:showTierHairlines': 'false',
               });
               const viewer = await showNumber(page, FOUR_TIERS);
-              if (background.a < 1) await lowerAlphaWithPicker(page, 'Background color:', Math.round((1 - background.a) / 0.05));
               await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute(
                 'fill',
                 `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`
@@ -2963,16 +2979,16 @@ test.describe('screen-only tier guides', () => {
       });
     }
 
-    test('exports neither the paper nor its padding, with the SVG’s own translucent background and size unchanged', async ({ page }) => {
-      // Saved as an opaque pair; only opaque pairs are restored, so the translucent background is
-      // then set with the picker, for the visit (alpha 0.35: 13 steps of 0.05)
+    // Changed in UI-15 S5b CP4 (not yet run: CP5): an opaque background, saved and restored, in place
+    // of a translucent one set with the settings panel's colour picker ("… with the SVG’s own
+    // translucent background and size unchanged"), which no control can set since CP4
+    test('exports neither the paper nor its padding, with the SVG’s own background and size unchanged', async ({ page }) => {
       await openWith(page, {
-        'mayastack:backgroundColor': JSON.stringify({ ...TRANSLUCENT, a: 1 }),
+        'mayastack:backgroundColor': JSON.stringify(NAVY),
         'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
       });
       const viewer = await showNumber(page, FOUR_TIERS);
-      await lowerAlphaWithPicker(page, 'Background color:', 13);
-      await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(20, 40, 90, 0.35)');
+      await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(20, 40, 90, 1)');
       const svgBefore = await exportFile(page, 'svg');
       const pngBefore = await exportFile(page, 'png');
       await page.getByRole('button', { name: '📦 Export' }).click(); // close the menu
@@ -2990,9 +3006,9 @@ test.describe('screen-only tier guides', () => {
       // The SVG's background rectangle keeps its fill in the file; no paper, padding or edge
       const svg = svgAfter.data.toString('utf-8');
       expect(svg).toMatch(/^<svg[^>]* width="350" height="320"/);
-      expect(svg).toMatch(/<rect x="0" y="0" width="100%" height="100%" fill="rgba\(20, 40, 90, 0\.35\)"/);
+      expect(svg).toMatch(/<rect x="0" y="0" width="100%" height="100%" fill="rgba\(20, 40, 90, 1\)"/);
       expect(svg).not.toMatch(/numeral-paper|ring-|shadow|padding/);
-      // The PNG is the numeral alone, at its own size, its corner the translucent background
+      // The PNG is the numeral alone, at its own size, its corner the background
       expect(pngSize(pngAfter.data)).toEqual({ width: 350, height: 320 });
       const corner = await page.evaluate(async (data) => {
         const image = new Image();
@@ -3005,8 +3021,8 @@ test.describe('screen-only tier guides', () => {
         const [r, g, b, a] = context.getImageData(1, 1, 1, 1).data;
         return { r, g, b, a };
       }, pngAfter.data.toString('base64'));
-      expect(Math.abs(corner.a - Math.round(0.35 * 255))).toBeLessThanOrEqual(1);
-      for (const c of ['r', 'g', 'b'] as const) expect(Math.abs(corner[c] - TRANSLUCENT[c])).toBeLessThanOrEqual(3);
+      expect(corner.a).toBe(255);
+      for (const c of ['r', 'g', 'b'] as const) expect(Math.abs(corner[c] - NAVY[c])).toBeLessThanOrEqual(3);
     });
   });
 });

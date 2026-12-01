@@ -266,8 +266,9 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
   }, [saveColors]);
 
   // Each colour alone, with the other kept as it is, still applied and saved as a pair. Any
-  // colour is accepted here, translucent ones too, as the colour pickers produce them; a
-  // translucent pair is then rejected when it is read again, on the next load.
+  // colour is accepted here, translucent ones too, as the settings panel's colour pickers produced
+  // them until UI-15 S5b's CP4 removed them (this runtime path is removed in S5c); a translucent
+  // pair is then rejected when it is read again, on the next load.
   const setBackgroundColor = useCallback(
     (color: RgbaColor) => changeColors({ ...latestColors.current, background: color }),
     [changeColors]

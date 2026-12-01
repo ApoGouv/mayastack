@@ -472,7 +472,8 @@ test.describe('design system on the components', () => {
       // Muted labels on their cards
       for (const text of [
         'Input Type', 'Decimal integer', '10 digits', 'Steps',
-        'Stela Material & Glyph Settings', 'Exported appearance', 'Background color:', 'Show Grid:',
+        // Changed in UI-15 S5b CP4: "Background color:" left with the panel's colour pickers
+        'Stela Material & Glyph Settings', 'Exported appearance', 'Show Grid:',
         'Viewer guides', 'Shown on screen only, not included in exports.',
         'Show Place Tier Guides:', 'Show Dividing Hairlines:',
       ]) {
@@ -683,7 +684,9 @@ test.describe('design system on the components', () => {
         }));
       expected['input-type segment'] = { focusVisible: true, outline: ring };
       await focusOn('zoom button', page.getByRole('button', { name: 'Zoom in' }));
-      await focusOn('colour swatch', page.getByRole('button', { name: 'Background color:' }));
+      // Changed in UI-15 S5b CP4: the colour swatch left with the panel's colour pickers; the
+      // material's Custom button takes its place (not yet run: CP5)
+      await focusOn('Custom material button', page.locator('[data-material-tile="custom"]'));
       const trigger = page.getByRole('button', { name: '📦 Export' });
       await focusOn('Export trigger', trigger);
 
@@ -721,17 +724,23 @@ test.describe('design system on the components', () => {
       expect(seen).toEqual(expected);
     });
 
-    test(`themes the date picker, toasts and colour-picker popover in the ${theme} theme`, async ({ page }) => {
+    // Changed in UI-15 S5b CP4: the colour-picker popover left with the panel's colour pickers; the
+    // Custom Material dialog, which replaces them, is checked in its place (not yet run: CP5)
+    test(`themes the date picker, toasts and Custom Material dialog in the ${theme} theme`, async ({ page }) => {
       await openWithTheme(page, theme);
       const raised = await token(page, 'surface-raised');
       const fg = await token(page, 'fg');
       await page.getByLabel('Decimal integer').fill('20');
       const surfaces: Record<string, string> = {};
 
-      // The colour-picker popover
-      await page.getByRole('button', { name: 'Background color:' }).click();
-      surfaces['colour-picker popover'] = await page.locator('.react-colorful').locator('xpath=..').evaluate((el) => getComputedStyle(el).backgroundColor);
+      // The Custom Material dialog: opened, read, then cancelled with Escape (its initial focus
+      // opens no hint, so the first Escape closes it)
+      await page.locator('[data-material-tile="custom"]').click();
+      const materialDialog = page.getByRole('dialog', { name: 'Custom material' });
+      await expect(materialDialog).toBeVisible();
+      surfaces['Custom Material dialog'] = await materialDialog.evaluate((el) => `${getComputedStyle(el).backgroundColor} / ${getComputedStyle(el).color}`);
       await page.keyboard.press('Escape');
+      await expect(materialDialog).toHaveCount(0);
 
       // A toast, after an export
       await exportFile(page, 'svg');
@@ -742,7 +751,7 @@ test.describe('design system on the components', () => {
       await page.getByLabel('Date input').click();
       surfaces['date picker'] = await page.locator('.react-datepicker').evaluate((el) => `${getComputedStyle(el).backgroundColor} / ${getComputedStyle(el).color}`);
 
-      expect(surfaces).toEqual({ 'colour-picker popover': raised, toast: `${raised} / ${fg}`, 'date picker': `${raised} / ${fg}` });
+      expect(surfaces).toEqual({ 'Custom Material dialog': `${raised} / ${fg}`, toast: `${raised} / ${fg}`, 'date picker': `${raised} / ${fg}` });
     });
   }
 });
