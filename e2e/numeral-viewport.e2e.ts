@@ -1943,9 +1943,14 @@ test.describe('material selector (UI-15 S3)', () => {
     await expect(preset(page, 'Weathered Limestone')).toBeFocused();
     await expect(tooltip).toHaveText('Glyphs: #101319 Background: #C7BC9F');
 
-    // Tab leaves the group for the Custom button (UI-15 S5b), closing the tooltip
+    // Tab leaves the group for the Custom button (UI-15 S5b); the shared tooltip follows focus
+    // to it, inviting a custom material while a preset is current (CP3c)
     await page.keyboard.press('Tab');
     await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
+    await expect(tooltip).toHaveText('Create your own stela colours');
+
+    // Escape also dismisses the Custom tile's tooltip.
+    await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
   });
 
