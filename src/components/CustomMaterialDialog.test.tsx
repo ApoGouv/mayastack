@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { isInaccessible } from '@testing-library/dom';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DisplaySettingsProvider } from '@/context/DisplaySettingsContext';
 import { DisplaySettingsContext } from '@/context/display-settings-context-value';
@@ -9,6 +10,7 @@ import { useDisplaySettings } from '@/hooks/useDisplaySettings';
 import { nearestValidColor } from '@utils/contrastRegions';
 import { formatContrastRatio, formatHexColor, materialContrast } from '@utils/materials';
 import DisplaySettings from './DisplaySettings';
+import { MaterialPreview } from './CustomMaterialDialog';
 
 // The real adjustment, wrapped so a test can make one call fail
 vi.mock('@utils/contrastRegions', async (importOriginal) => {
@@ -853,6 +855,54 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(previewImage().contains(previewSvg())).toBe(true);
       // Nothing inside it to operate, and nothing announced
       expect(group.querySelectorAll('button, input, select, textarea, a, [role="status"], [aria-live]')).toHaveLength(0);
+    });
+
+    describe('its description (CP5, G5.5)', () => {
+      const SAMPLE_DESCRIPTION = 'Numeral 19, 0, 7 in the draft colours.';
+      const description = () => document.getElementById(previewGroup().getAttribute('aria-describedby')!)!;
+
+      it('describes the Preview group by the digits drawn, top tier first, the image keeping its name', () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        // The digits as the renderer draws them, top (index 0) to bottom
+        expect(digitValues()).toEqual([19, 0, 7]);
+        expect(within(dialog()).getByRole('group', { name: 'Preview', description: SAMPLE_DESCRIPTION })).toBe(previewGroup());
+        // The image's name is unchanged, and it is not described
+        expect(previewImage().getAttribute('aria-label')).toBe('Numeral in the draft colours');
+        expect(within(dialog()).getByRole('img', { name: 'Numeral in the draft colours', description: '' })).toBe(previewImage());
+      });
+
+      it('is not exposed as page content of its own, only through aria-describedby', () => {
+        savePair(DARK_STELA.background, DARK_STELA.glyph);
+        renderPanel();
+        openDialog();
+        expect(description().textContent).toBe(SAMPLE_DESCRIPTION);
+        expect(description().hidden).toBe(true);
+        expect(isInaccessible(description())).toBe(true);
+        // Outside the image, so the image's own content stays the numeral alone
+        expect(previewImage().contains(description())).toBe(false);
+      });
+
+      it('follows the numeral it is given, which the renderer draws', () => {
+        const draft = { background: { r: 29, g: 32, b: 38 }, glyph: { r: 242, g: 202, b: 80 } };
+        const preview = (digits: readonly number[]) => (
+          <DisplaySettingsProvider>
+            <MaterialPreview draft={draft} digits={digits} />
+          </DisplaySettingsProvider>
+        );
+        const drawn = () =>
+          [...document.querySelectorAll('svg.mep-svg g[data-digit-index]')].map((g) => Number(g.getAttribute('data-digit-value')));
+        const { rerender } = render(preview([3, 0, 2]));
+        expect(drawn()).toEqual([3, 0, 2]);
+        expect(screen.getByRole('group', { name: 'Preview' })).toBe(
+          screen.getByRole('group', { name: 'Preview', description: 'Numeral 3, 0, 2 in the draft colours.' })
+        );
+        rerender(preview([1, 19]));
+        expect(drawn()).toEqual([1, 19]);
+        expect(screen.getByRole('group', { name: 'Preview', description: 'Numeral 1, 19 in the draft colours.' })).toBeTruthy();
+        expect(screen.getByRole('img', { name: 'Numeral in the draft colours' })).toBeTruthy();
+      });
     });
 
     it('focuses the editor’s first control on opening, the preview staying a Tab stop before it', () => {

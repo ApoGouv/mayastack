@@ -141,12 +141,13 @@ export function MaterialPreview({
           tabIndex={0}
           role="group"
           aria-label="Preview"
+          aria-describedby={descriptionId}
           className="max-h-[min(15rem,30svh)] overflow-auto overscroll-contain rounded bg-well focus-ring-inset max-sm:rounded-none"
         >
           {/* An explicit width, as the SVG fills its container: 100%. Centred by its margins */}
           <div role="img" aria-label="Numeral in the draft colours" className={`mx-auto ${PREVIEW_NUMERAL_WIDTH_CLASS}`}>
             <MayanRenderer
-              digitGroups={SAMPLE_DIGIT_GROUPS as number[][]}
+              digitGroups={[digits as number[]]}
               {...SAMPLE_LAYOUT}
               scale={1}
               showGrid={false}
@@ -155,6 +156,9 @@ export function MaterialPreview({
             />
           </div>
         </div>
+        <p id={descriptionId} hidden data-material-preview-description="">
+          {`Numeral ${digits.join(', ')} in the draft colours.`}
+        </p>
         {action && (
           <div data-material-preview-action="" className="absolute right-2 bottom-2">
             {action}
