@@ -45,6 +45,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useDisplaySettings } from '@/hooks/useDisplaySettings';
@@ -86,6 +87,9 @@ const SAMPLE_LAYOUT = NUMERAL_LAYOUTS.number;
  */
 const PREVIEW_NUMERAL_WIDTH_CLASS = 'w-[min(350px,100%,43.75svh)]';
 
+/** The custom property holding the preview band's measured height, set on the scrolling body */
+const BAND_HEIGHT_PROPERTY = '--material-preview-band-height';
+
 /**
  * The draft material on the sample numeral (UI-15 S5b, CP3): the application's own renderer, a
  * second instance, whatever the viewer's zoom, with no grid (and so no pattern ID) and no export
@@ -96,10 +100,27 @@ const PREVIEW_NUMERAL_WIDTH_CLASS = 'w-[min(350px,100%,43.75svh)]';
  * `action` (Random colours, CP3c refinement) lies over the preview's lower-right corner, outside
  * the group, after it in Tab order. The sample's glyphs fill only a narrow central column (x 152
  * to 198 of its 350), so that corner holds none of them at any size.
+ *
+ * The group is described by the numeral's digits, top tier first as drawn (CP5, G5.5): the image
+ * keeps its name. The description is written from `digits`, the same array the renderer draws, and
+ * lies in a hidden element, read only through aria-describedby, not as page content.
  */
-function MaterialPreview({ draft, action }: { draft: Material; action?: ReactNode }) {
+export function MaterialPreview({
+  draft,
+  digits,
+  action,
+  bandRef,
+}: {
+  draft: Material;
+  /** One group's base-20 digits, most significant (the top tier) first */
+  digits: readonly number[];
+  action?: ReactNode;
+  bandRef?: Ref<HTMLDivElement>;
+}) {
+  const descriptionId = useId();
   return (
     <div
+      ref={bandRef}
       data-material-preview-band=""
       // Sticky only where the screen is tall enough (32rem) to leave the editor room beneath it;
       // below that, it scrolls with the body. Opaque and above the editor, which scrolls under it
@@ -235,12 +256,41 @@ function CustomMaterialSession({
     onApplied();
   };
 
+  // The preview band's measured height, kept on the scrolling body for its scroll padding (CP5,
+  // G1.6-b). Measured, not written in CSS: the band's height follows the screen's width and height
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const bandRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const band = bandRef.current;
+    if (!body || !band) return;
+    const measure = () => body.style.setProperty(BAND_HEIGHT_PROPERTY, `${band.getBoundingClientRect().height}px`);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(band, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <>
       {/* The body scrolls on its own; its sections carry their own padding, so the preview band
-          can stick flush to its top */}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-themed">
-        <MaterialPreview draft={editor.draft} action={<RandomColours editor={editor} hintTooltip={hintTooltip} />} />
+          can stick flush to its top. While the band is sticky (the same 32rem condition as its
+          own), the body's top scroll padding is the band's height and 0.5rem: a control focused
+          or scrolled into view then lands below the band with its whole focus ring (2px offset,
+          2px wide), not under it (CP5, G1.6-b). Not while the band scrolls with the body, which
+          needs none. Until the band is measured the padding is invalid, and so none */}
+      <div
+        ref={bodyRef}
+        data-material-dialog-body=""
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-themed [@media(min-height:32rem)]:scroll-pt-[calc(var(--material-preview-band-height)+0.5rem)]"
+      >
+        <MaterialPreview
+          draft={editor.draft}
+          digits={SAMPLE_DIGIT_GROUPS[0]}
+          action={<RandomColours editor={editor} hintTooltip={hintTooltip} />}
+          bandRef={bandRef}
+        />
         <div data-dialog-editor="" className="px-4 py-4">
           <MaterialColorEditor editor={editor} hintTooltip={hintTooltip} onUnresolvedInputChange={reportUnresolvedInput} />
         </div>
