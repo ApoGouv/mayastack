@@ -67,6 +67,8 @@ const TOKENS = [
   'line', 'line-strong', 'fg', 'fg-muted', 'fg-subtle', 'fg-disabled',
   'accent', 'accent-hover', 'accent-active', 'on-accent', 'accent-fg', 'accent-subtle',
   'jade', 'danger', 'focus', 'inverse', 'on-inverse', 'toggle-thumb',
+  // Added in UI-15 S7: the switch thumb's off-state indicator dot, the same in both themes
+  'rubine',
 ] as const;
 
 type Token = (typeof TOKENS)[number];
@@ -89,6 +91,8 @@ const NON_TEXT_PAIRS: [Token, Token][] = [
   ['line-strong', 'surface-hover'], ['line-strong', 'surface-active'],
   ['accent-fg', 'surface'], ['accent-fg', 'surface-raised'], ['accent-fg', 'accent-subtle'],
   ['jade', 'surface'], ['toggle-thumb', 'jade'], ['toggle-thumb', 'line-strong'],
+  // Added in UI-15 S7: the thumb's indicator dot against the thumb, off (rubine) and on (accent-fg)
+  ['rubine', 'toggle-thumb'], ['accent-fg', 'toggle-thumb'],
   ['focus', 'canvas'], ['focus', 'surface'], ['focus', 'surface-raised'], ['focus', 'well'],
 ];
 
@@ -201,6 +205,11 @@ test.describe('heading font', () => {
     'h2: Base-20 Representation',
     // Changed deliberately in UI-07: the decorative icon in the base-20 heading inherits its font,
     // but has no text for it to render
+    'svg: ',
+    'path: ',
+    // Changed deliberately in UI-15 S7-CP1: the settings card's heading, in place of the panel's
+    // legend, with a decorative icon (Tune), as the other card headings
+    'h2: Stela Material & Glyph Settings',
     'svg: ',
     'path: ',
   ];
@@ -321,6 +330,98 @@ test.describe('export and the interface theme', () => {
 });
 
 /**
+ * UI-15's export golden baseline: the SVG export, at its original size, compared byte for byte
+ * with fixed, committed files in e2e/fixtures/export-golden/. It protects the existing export
+ * output, including changes that would affect both themes alike, which the theme comparison
+ * above cannot see. The fixtures are never written by the tests: a deliberate change to the
+ * export replaces them by hand, after review (the actual output is attached to each result).
+ */
+test.describe('export golden baseline', () => {
+  const NUMBER = '8000400019';
+
+  /** Saved colour pairs, in the stored format, by the name used in their fixtures' filenames */
+  const MATERIALS = {
+    'white-black': { backgroundColor: '{"r":255,"g":255,"b":255,"a":1}', glyphColor: '{"r":0,"g":0,"b":0,"a":1}' },
+    limestone: { backgroundColor: '{"r":250,"g":248,"b":245,"a":1}', glyphColor: '{"r":20,"g":23,"b":29,"a":1}' },
+  } as const;
+
+  /** The fixture for a material and grid setting, as stored */
+  const readFixture = (material: keyof typeof MATERIALS, grid: boolean) =>
+    readFile(new URL(`./fixtures/export-golden/${NUMBER}-${material}-grid-${grid ? 'on' : 'off'}.svg`, import.meta.url));
+
+  /**
+   * Opens the app with the given theme and saved settings, shows the numeral, exports it as SVG
+   * at its original size, and attaches the file to the test's result
+   */
+  async function exportSvg(page: Page, theme: Theme, settings: Record<string, string>) {
+    await openWithTheme(page, theme, settings);
+    await page.getByLabel('Decimal integer').fill(NUMBER);
+    await expect(page.getByRole('group', { name: 'Numeral viewer' })).toBeVisible();
+    const svg = await exportFile(page, 'svg');
+    await test.info().attach('exported.svg', { body: svg, contentType: 'image/svg+xml' });
+    // A token inside the artwork would have no value outside the app (see the theme test above)
+    expect(svg.toString('utf8')).not.toContain('var(--');
+    return svg;
+  }
+
+  for (const material of Object.keys(MATERIALS) as (keyof typeof MATERIALS)[]) {
+    for (const grid of [false, true]) {
+      for (const theme of ['light', 'dark'] as const) {
+        test(`exports the ${material} material with the grid ${grid ? 'on' : 'off'} in the ${theme} theme`, async ({ page }) => {
+          const svg = await exportSvg(page, theme, { showGrid: String(grid), ...MATERIALS[material] });
+          const fixture = await readFixture(material, grid);
+          expect(svg.toString('utf8')).toBe(fixture.toString('utf8'));
+          expect(svg.equals(fixture)).toBe(true);
+        });
+      }
+    }
+  }
+
+  /**
+   * A material's colours as the exported SVG writes them: the glyph colour in the root <svg>'s
+   * style, where the browser writes an opaque colour as rgb(), and the background as the first
+   * <rect>'s fill, written as given
+   */
+  type MaterialOutput = { glyph: string; background: string };
+
+  const LIMESTONE_OUTPUT: MaterialOutput = { glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' };
+
+  /**
+   * The colours exported when no colours are saved: Limestone, the default since UI-15 S2 (before
+   * it, a white background and black glyphs). The export then equals the Limestone fixture.
+   */
+  const EXPECTED_DEFAULT_OUTPUT: MaterialOutput = LIMESTONE_OUTPUT;
+
+  /** The end of the root <svg> tag and the background <rect> after it, holding both colours */
+  const materialMarkup = ({ glyph, background }: MaterialOutput) =>
+    ` style="color: ${glyph};"><rect x="0" y="0" width="100%" height="100%" fill="${background}"/>`;
+
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  for (const grid of [false, true]) {
+    test(`exports the default material with no saved colours, with the grid ${grid ? 'on' : 'off'}`, async ({ page }) => {
+      const svg = (await exportSvg(page, 'light', { showGrid: String(grid) })).toString('utf8');
+
+      // The default colours are where the material's colours belong, and nowhere else: the
+      // markup holding them ends the root <svg> tag, and no other colour is written as rgb()
+      const markup = materialMarkup(EXPECTED_DEFAULT_OUTPUT);
+      expect(svg.startsWith('<svg ')).toBe(true);
+      expect(count(svg, markup)).toBe(1);
+      expect(svg.indexOf('>')).toBe(svg.indexOf(markup) + markup.indexOf('>'));
+      expect(count(svg, EXPECTED_DEFAULT_OUTPUT.glyph)).toBe(1);
+      expect(count(svg, EXPECTED_DEFAULT_OUTPUT.background)).toBe(1);
+      expect(count(svg, 'rgb(') + count(svg, 'rgba(')).toBe(2);
+
+      // With only those two values replaced, the export is the Limestone fixture, byte for byte
+      const asLimestone = svg.replace(markup, materialMarkup(LIMESTONE_OUTPUT));
+      const fixture = await readFixture('limestone', grid);
+      expect(asLimestone).toBe(fixture.toString('utf8'));
+      expect(Buffer.from(asLimestone, 'utf8').equals(fixture)).toBe(true);
+    });
+  }
+});
+
+/**
  * The design system applied to the existing components (UI-03 acceptance criteria): measured on
  * the rendered elements, in both themes, after their transitions have finished.
  */
@@ -380,7 +481,10 @@ test.describe('design system on the components', () => {
       // Muted labels on their cards
       for (const text of [
         'Input Type', 'Decimal integer', '10 digits', 'Steps',
-        'Stela Material & Glyph Settings', 'Exported appearance', 'Background color:', 'Show Grid:',
+        // Changed in UI-15 S5b CP4: "Background color:" left with the panel's colour pickers.
+        // Changed in UI-15 S7-CP1: "Stela Material & Glyph Settings" is now the card's heading, in
+        // the heading font and `fg`, no longer a muted legend
+        'Exported appearance', 'Show Grid:',
         'Viewer guides', 'Shown on screen only, not included in exports.',
         'Show Place Tier Guides:', 'Show Dividing Hairlines:',
       ]) {
@@ -432,17 +536,32 @@ test.describe('design system on the components', () => {
       }
       await page.mouse.move(0, 0);
 
-      // The toggle's tracks against the card, and its thumb against each track
+      // The toggle's state cues (changed in UI-15 S7, experiment 3): its track against the card,
+      // its knob against the track where the two overlap, and the knob's indicator dot (rubine
+      // off, accent-fg on) against the knob. The 22 px knob now stands largely outside its 8 px
+      // track, over the card, but its solid fill is about 1:1 against the card in both themes, by
+      // design: the state is told by the track, by the knob's place on it and by its dot, never
+      // by the knob's edge against the card. That ratio is measured and reported, not required
       const toggle = page.getByRole('switch', { name: 'Show Grid:' });
       for (let i = 0; i < 2; i++) {
         await settle(page);
         const t = await toggle.evaluate((el) => {
           let card = 'rgba(0, 0, 0, 0)';
           for (let e: Element | null = el.parentElement; e && card.startsWith('rgba'); e = e.parentElement) card = getComputedStyle(e).backgroundColor;
-          return { state: el.getAttribute('aria-checked'), track: getComputedStyle(el).backgroundColor, thumb: getComputedStyle(el.firstElementChild!).backgroundColor, card };
+          const colour = (selector: string) => getComputedStyle(el.querySelector(selector)!).backgroundColor;
+          return {
+            state: el.getAttribute('aria-checked'), card, track: colour('[data-toggle-track]'),
+            thumb: colour('[data-toggle-thumb]'), dot: colour('[data-toggle-indicator]'),
+          };
         });
-        check(`toggle track (${t.state === 'true' ? 'on' : 'off'})`, t.track, t.card, 3);
-        check(`toggle thumb (${t.state === 'true' ? 'on' : 'off'})`, t.thumb, t.track, 3);
+        const state = t.state === 'true' ? 'on' : 'off';
+        check(`toggle track (${state})`, t.track, t.card, 3);
+        check(`toggle thumb against its track (${state})`, t.thumb, t.track, 3);
+        check(`toggle indicator dot (${state})`, t.dot, t.thumb, 3);
+        test.info().annotations.push({
+          type: 'toggle thumb against the card (reported, not required)',
+          description: `${theme}, ${state}: ${contrast(hex(t.thumb), hex(t.card)).toFixed(2)}:1`,
+        });
         await toggle.click();
       }
 
@@ -591,7 +710,9 @@ test.describe('design system on the components', () => {
         }));
       expected['input-type segment'] = { focusVisible: true, outline: ring };
       await focusOn('zoom button', page.getByRole('button', { name: 'Zoom in' }));
-      await focusOn('colour swatch', page.getByRole('button', { name: 'Background color:' }));
+      // Changed in UI-15 S5b CP4: the colour swatch left with the panel's colour pickers; the
+      // material's Custom button takes its place (not yet run: CP5)
+      await focusOn('Custom material button', page.locator('[data-material-tile="custom"]'));
       const trigger = page.getByRole('button', { name: '📦 Export' });
       await focusOn('Export trigger', trigger);
 
@@ -629,17 +750,23 @@ test.describe('design system on the components', () => {
       expect(seen).toEqual(expected);
     });
 
-    test(`themes the date picker, toasts and colour-picker popover in the ${theme} theme`, async ({ page }) => {
+    // Changed in UI-15 S5b CP4: the colour-picker popover left with the panel's colour pickers; the
+    // Custom Material dialog, which replaces them, is checked in its place (not yet run: CP5)
+    test(`themes the date picker, toasts and Custom Material dialog in the ${theme} theme`, async ({ page }) => {
       await openWithTheme(page, theme);
       const raised = await token(page, 'surface-raised');
       const fg = await token(page, 'fg');
       await page.getByLabel('Decimal integer').fill('20');
       const surfaces: Record<string, string> = {};
 
-      // The colour-picker popover
-      await page.getByRole('button', { name: 'Background color:' }).click();
-      surfaces['colour-picker popover'] = await page.locator('.react-colorful').locator('xpath=..').evaluate((el) => getComputedStyle(el).backgroundColor);
+      // The Custom Material dialog: opened, read, then cancelled with Escape (its initial focus
+      // opens no hint, so the first Escape closes it)
+      await page.locator('[data-material-tile="custom"]').click();
+      const materialDialog = page.getByRole('dialog', { name: 'Custom material' });
+      await expect(materialDialog).toBeVisible();
+      surfaces['Custom Material dialog'] = await materialDialog.evaluate((el) => `${getComputedStyle(el).backgroundColor} / ${getComputedStyle(el).color}`);
       await page.keyboard.press('Escape');
+      await expect(materialDialog).toHaveCount(0);
 
       // A toast, after an export
       await exportFile(page, 'svg');
@@ -650,7 +777,7 @@ test.describe('design system on the components', () => {
       await page.getByLabel('Date input').click();
       surfaces['date picker'] = await page.locator('.react-datepicker').evaluate((el) => `${getComputedStyle(el).backgroundColor} / ${getComputedStyle(el).color}`);
 
-      expect(surfaces).toEqual({ 'colour-picker popover': raised, toast: `${raised} / ${fg}`, 'date picker': `${raised} / ${fg}` });
+      expect(surfaces).toEqual({ 'Custom Material dialog': `${raised} / ${fg}`, toast: `${raised} / ${fg}`, 'date picker': `${raised} / ${fg}` });
     });
   }
 });

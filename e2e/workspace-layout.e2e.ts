@@ -225,32 +225,11 @@ test.describe('floating Export with the workspace', () => {
     });
   }
 
-  test('lets the last colour popover scroll clear of Export on a phone-sized screen', async ({ page }) => {
-    await openWorkspace(page, 'light', 375);
-    await page.setViewportSize({ width: 375, height: 667 });
-    await page.getByRole('button', { name: 'Glyph color:' }).click();
-    const popover = page.locator('.react-colorful');
-    await expect(popover).toBeVisible();
-
-    // Scrolled to the end of the page, the popover's lowest slider is clear of the trigger
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    const alpha = await box(popover.locator('.react-colorful__alpha'));
-    const trigger = await box(page.getByRole('button', { name: '📦 Export' }));
-    expect(alpha.y + alpha.height).toBeLessThanOrEqual(trigger.y);
-    expect(await pageOverflow(page)).toBe(0);
-  });
-
-  test('keeps the colour popover inside the screen at 768px', async ({ page }) => {
-    await openWorkspace(page, 'light', 768);
-    for (const name of ['Background color:', 'Glyph color:']) {
-      await page.getByRole('button', { name }).click();
-      const popover = await box(page.locator('.react-colorful').locator('..'));
-      expect(popover.x).toBeGreaterThanOrEqual(0);
-      expect(popover.x + popover.width).toBeLessThanOrEqual(768);
-      expect(await pageOverflow(page)).toBe(0);
-      await page.keyboard.press('Escape');
-    }
-  });
+  // Retired in UI-15 S5b CP4, with the settings panel's colour pickers and their popovers: "lets the
+  // last colour popover scroll clear of Export on a phone-sized screen" and "keeps the colour popover
+  // inside the screen at 768px" checked only the popovers' geometry. The panel itself, the last card
+  // below sm, still scrolls clear of the trigger: "lets the end of the page scroll clear of the
+  // floating Export trigger" (375, 768 and 1280 px), below
 });
 
 test.describe('number input: initial 0, actions, count, quick steps and arrow keys', () => {

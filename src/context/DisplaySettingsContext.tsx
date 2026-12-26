@@ -1,7 +1,16 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from 'react';
 import { DisplaySettingsContext } from '@/context/display-settings-context-value';
 import type { RgbaColor, ColorTheme } from '@/types/colors';
-import { parseRgbaColor, serializeRgbaColor } from '@utils/colors';
+import { serializeRgbaColor } from '@utils/colors';
+import {
+  assertMaterial,
+  LIMESTONE,
+  readSavedMaterial,
+  toStoredColor,
+  type Material,
+  type SavedMaterialRead,
+  type StoredRead,
+} from '@utils/materials';
 
 const THEMES: ColorTheme[] = ['light', 'dark', 'system'];
 const DARK_QUERY = '(prefers-color-scheme: dark)';
@@ -17,8 +26,8 @@ const SHOW_PLACE_TIER_GUIDES_KEY = 'mayastack:showPlaceTierGuides';
 const SHOW_TIER_HAIRLINES_KEY = 'mayastack:showTierHairlines';
 const SHOW_TIER_ANNOTATIONS_KEY = 'mayastack:showTierAnnotations';
 
-// Colours change continuously while a picker is dragged, so a colour is saved only once it
-// has stayed the same this long (ms)
+// The material can change several times in quick succession (the preset radios' arrow keys
+// apply each preset), so a pair is saved only once it has stayed the same this long (ms)
 const COLOR_SAVE_DELAY_MS = 300;
 
 // Browser storage may be unavailable: when a browser blocks site data, even reading
@@ -34,14 +43,32 @@ const readStored = (key: string): string | null => {
   }
 };
 
-// Saves a setting, or removes it for null; if storage can't be written, it is simply not saved
-const writeStored = (key: string, value: string | null): void => {
+// A saved setting, keeping a failed read apart from a missing setting, which readStored does not:
+// the colours are judged as a pair, and a pair that could not be read must not be judged at all
+const tryReadStored = (key: string): StoredRead => {
+  try {
+    return { readable: true, text: localStorage.getItem(key) };
+  } catch {
+    return { readable: false };
+  }
+};
+
+// Saves a setting, or removes it for null, and tells whether that worked: the colour pair needs
+// to know, to stop before it could leave an old colour beside a new one
+const tryWriteStored = (key: string, value: string | null): boolean => {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    return true;
   } catch {
     // Not saved: the setting still applies until the page is reloaded
+    return false;
   }
+};
+
+// Saves a setting, or removes it for null; if storage can't be written, it is simply not saved
+const writeStored = (key: string, value: string | null): void => {
+  tryWriteStored(key, value);
 };
 
 // Read the saved theme once, on first render (ignore invalid values)
@@ -55,10 +82,6 @@ const readSavedBoolean = (key: string, fallback: boolean): boolean => {
   const saved = readStored(key);
   return saved === 'true' ? true : saved === 'false' ? false : fallback;
 };
-
-// Read a saved colour once, on first render: only a valid one, otherwise the default
-const readSavedColor = (key: string, fallback: RgbaColor): RgbaColor =>
-  parseRgbaColor(readStored(key)) ?? fallback;
 
 // The system theme is the default, so it is saved by removing any saved theme
 const saveTheme = (theme: ColorTheme) => writeStored(THEME_KEY, theme !== 'system' ? theme : null);
@@ -88,9 +111,28 @@ const subscribeToSystemTheme = (onChange: () => void) => {
 
 const getSystemPrefersDark = () => window.matchMedia(DARK_QUERY).matches;
 
-// Default color values
-const defaultBackgroundColor: RgbaColor = { r: 255, g: 255, b: 255, a: 1 }; // white
-const defaultGlyphColor: RgbaColor = { r: 0, g: 0, b: 0, a: 1 }; // black
+// The background and glyph colours, always applied and saved together, as one pair
+type ColorPair = { background: RgbaColor; glyph: RgbaColor };
+
+const materialColors = (material: Material): ColorPair => ({
+  background: toStoredColor(material.background),
+  glyph: toStoredColor(material.glyph),
+});
+
+// The colours to start from: a saved pair as it is; otherwise Limestone, the default material,
+// as a whole pair. Limestone is used silently when nothing is saved or the saved pair could not
+// be read, and in place of a rejected pair, which the notice then reports (UI-15 S2)
+const initialColors = (saved: SavedMaterialRead): ColorPair => {
+  switch (saved.status) {
+    case 'saved':
+      return materialColors(saved.material);
+    case 'unsupported':
+    case 'none':
+    case 'unavailable':
+      return materialColors(LIMESTONE);
+  }
+};
+
 const defaultShowGrid = false; // Hide grid by default
 const defaultShowPlaceTierGuides = false; // Hide the place tier guides by default
 const defaultShowTierHairlines = false; // Hide the dividing hairlines by default
@@ -110,11 +152,14 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     getSystemPrefersDark
   );
 
-  const [backgroundColor, setBackgroundColorState] = useState<RgbaColor>(() =>
-    readSavedColor(BACKGROUND_COLOR_KEY, defaultBackgroundColor)
+  // The saved colours, read once, on first render, as one pair (src/utils/materials.ts)
+  const [savedMaterial] = useState<SavedMaterialRead>(() =>
+    readSavedMaterial(tryReadStored(BACKGROUND_COLOR_KEY), tryReadStored(GLYPH_COLOR_KEY))
   );
-  const [glyphColor, setGlyphColorState] = useState<RgbaColor>(() =>
-    readSavedColor(GLYPH_COLOR_KEY, defaultGlyphColor)
+  const [colors, setColors] = useState<ColorPair>(() => initialColors(savedMaterial));
+  // A rejected saved pair is reported for this visit only: dismissing it is not remembered
+  const [unsupportedMaterialNotice, setUnsupportedMaterialNotice] = useState(
+    () => savedMaterial.status === 'unsupported'
   );
 
   const [showGrid, setShowGrid] = useState<boolean>(() =>
@@ -130,29 +175,76 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     readSavedBoolean(SHOW_TIER_ANNOTATIONS_KEY, defaultShowTierAnnotations)
   );
 
-  // Colours waiting to be saved, by key (the latest value of each), and the timer that saves them
-  const pendingColors = useRef(new Map<string, string>());
+  // The pair waiting to be saved, always complete, and the timer that saves it
+  const pendingColors = useRef<ColorPair | null>(null);
   const colorSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Whether the colours have been changed in this visit, which stops the recovery below
+  const colorsChanged = useRef(false);
+  const recoveryAttempted = useRef(false);
 
-  // Saves every waiting colour now
+  // Saves the waiting pair now, with the glyph key as its commit marker: the glyph key is removed
+  // first, then the background is written, and the glyph last, which completes the pair. Each
+  // step runs only if the one before it worked, so a failed save never leaves an old colour beside
+  // a new one:
+  // - removing the glyph key fails: nothing is written, and the old pair stays as it was
+  // - writing the background fails: no glyph is saved, so the next load finds no pair, or an
+  //   incomplete one, which it rejects as a whole (Limestone, with the notice)
+  // - writing the glyph fails: the new background is saved alone, an incomplete pair, rejected
+  //   in the same way
+  // Each storage operation is assumed to change nothing when it fails. The steps are not one
+  // atomic operation, so another tab writing the same keys between them is not ruled out. A
+  // failed save is not retried or reported, as for every setting; the colours still apply for
+  // the visit.
   const saveColors = useCallback(() => {
     if (colorSaveTimer.current !== null) {
       clearTimeout(colorSaveTimer.current);
       colorSaveTimer.current = null;
     }
-    pendingColors.current.forEach((value, key) => writeStored(key, value));
-    pendingColors.current.clear();
+    const pair = pendingColors.current;
+    pendingColors.current = null;
+    if (pair === null) return;
+    const background = serializeRgbaColor(pair.background);
+    const glyph = serializeRgbaColor(pair.glyph);
+    if (!tryWriteStored(GLYPH_COLOR_KEY, null)) return;
+    if (!tryWriteStored(BACKGROUND_COLOR_KEY, background)) return;
+    tryWriteStored(GLYPH_COLOR_KEY, glyph);
   }, []);
 
-  // Saves a colour once it has stayed the same for COLOR_SAVE_DELAY_MS
-  const saveColorSoon = useCallback(
-    (key: string, color: RgbaColor) => {
-      pendingColors.current.set(key, serializeRgbaColor(color));
+  // Applies a complete pair at once, and saves it once it has stayed the same for
+  // COLOR_SAVE_DELAY_MS
+  const changeColors = useCallback(
+    (next: ColorPair) => {
+      colorsChanged.current = true;
+      setColors(next);
+      pendingColors.current = next;
       if (colorSaveTimer.current !== null) clearTimeout(colorSaveTimer.current);
       colorSaveTimer.current = setTimeout(saveColors, COLOR_SAVE_DELAY_MS);
     },
     [saveColors]
   );
+
+  // A rejected saved pair is removed once, after the first render, so that it is not reported
+  // again on later visits; nothing is written in its place. This is best-effort, and never
+  // removes a newer choice: it stops once the colours have been changed in this visit, whose
+  // pair then replaces the saved one, and it removes a key only if it still holds the text that
+  // was rejected. Storage offers no atomic compare-and-remove, so another tab writing between
+  // that check and the removal is not ruled out. Refs survive Strict Mode's second run of the
+  // effect, so it is attempted once. If a removal fails, the pair is rejected again next time.
+  useEffect(() => {
+    if (savedMaterial.status !== 'unsupported' || recoveryAttempted.current || colorsChanged.current) return;
+    recoveryAttempted.current = true;
+    const rejected: [string, string | null][] = [
+      [BACKGROUND_COLOR_KEY, savedMaterial.texts.background],
+      [GLYPH_COLOR_KEY, savedMaterial.texts.glyph],
+    ];
+    for (const [key, text] of rejected) {
+      if (text === null) continue;
+      const current = tryReadStored(key);
+      if (current.readable && current.text === text) writeStored(key, null);
+    }
+  }, [savedMaterial]);
+
+  const dismissUnsupportedMaterialNotice = useCallback(() => setUnsupportedMaterialNotice(false), []);
 
   // A waiting colour is saved at once when the page is hidden or left, and when the provider
   // unmounts, so the latest choice is never lost to the delay
@@ -169,20 +261,15 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     };
   }, [saveColors]);
 
-  const setBackgroundColor = useCallback(
-    (color: RgbaColor) => {
-      setBackgroundColorState(color);
-      saveColorSoon(BACKGROUND_COLOR_KEY, color);
+  // A material: both colours, opaque, saved with an alpha of 1
+  // (throws a RangeError for an invalid material, before anything changes). The only way the
+  // colours change (UI-15 S5c): they start from a material and are always opaque
+  const setMaterial = useCallback(
+    (material: Material) => {
+      assertMaterial(material);
+      changeColors(materialColors(material));
     },
-    [saveColorSoon]
-  );
-
-  const setGlyphColor = useCallback(
-    (color: RgbaColor) => {
-      setGlyphColorState(color);
-      saveColorSoon(GLYPH_COLOR_KEY, color);
-    },
-    [saveColorSoon]
+    [changeColors]
   );
 
   // Calculate resolved theme (actual theme being used)
@@ -225,10 +312,11 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
   return (
     <DisplaySettingsContext.Provider
       value={{
-        backgroundColor,
-        setBackgroundColor,
-        glyphColor,
-        setGlyphColor,
+        backgroundColor: colors.background,
+        glyphColor: colors.glyph,
+        setMaterial,
+        unsupportedMaterialNotice,
+        dismissUnsupportedMaterialNotice,
         theme,
         resolvedTheme,
         toggleTheme,

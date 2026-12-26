@@ -1,0 +1,121 @@
+/* The colour field's native ranges (UI-15 S4b). They stay native inputs, keyboard and focus
+   included: only their track and thumb are drawn here. The track shows the channel's colours
+   (--color-field-track, set inline from the field's own colour), edged in line-strong so it keeps
+   at least 3:1 against the surface; the thumb is a ring in the text colour. Keyboard focus is the
+   shared focus-ring outline on the input itself. No transitions, so reduced motion needs nothing. */
+/* The saturation and brightness surface: pointer-only (aria-hidden, not focusable), full width
+   and a fixed 8rem tall. Its colours (--color-field-surface, set inline from the field's hue) are
+   the picker's colour space, edged in line-strong like the tracks. It never scrolls or selects
+   text while dragged. The marker, at the accepted colour's place, is filled with that colour and
+   ringed in two contrasting tokens, 2px of fg then 2px of surface-raised, so one ring stands out
+   on any colour in either theme; it may extend past the surface's edges. */
+.color-field__surface {
+  position: relative;
+  width: 100%;
+  height: 8rem;
+  border-radius: 0.25rem;
+  background: var(--color-field-surface);
+  box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.color-field__marker {
+  position: absolute;
+  box-sizing: border-box;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--color-fg);
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--color-surface-raised);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.color-field__range {
+  appearance: none;
+  width: 100%;
+  height: 1.25rem;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.color-field__range::-webkit-slider-runnable-track {
+  height: 0.625rem;
+  border-radius: 9999px;
+  background: var(--color-field-track);
+  box-shadow: inset 0 0 0 1px var(--color-line-strong);
+}
+
+.color-field__range::-moz-range-track {
+  height: 0.625rem;
+  border-radius: 9999px;
+  background: var(--color-field-track);
+  box-shadow: inset 0 0 0 1px var(--color-line-strong);
+}
+
+.color-field__range::-webkit-slider-thumb {
+  appearance: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  /* Centred on the track: (track height - thumb height) / 2 */
+  margin-top: -0.25rem;
+  border: 2px solid var(--color-fg);
+  border-radius: 50%;
+  background: var(--color-surface-raised);
+  box-shadow: 0 0 0 1px var(--color-surface-raised);
+}
+
+.color-field__range::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 1.125rem;
+  height: 1.125rem;
+  border: 2px solid var(--color-fg);
+  border-radius: 50%;
+  background: var(--color-surface-raised);
+  box-shadow: 0 0 0 1px var(--color-surface-raised);
+}
+
+/* Forced colours: the gradient is not a dependable signal there, so the track becomes a system
+   outline and the thumb a solid system colour, both visible against Canvas */
+@media (forced-colors: active) {
+  /* The surface keeps its colour space (it shows colours, as the material swatches do), with a
+     system outline; the marker keeps the accepted colour, ringed in system colours */
+  .color-field__surface {
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  .color-field__marker {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+
+  .color-field__range::-webkit-slider-runnable-track {
+    background: Canvas;
+    box-shadow: none;
+    border: 1px solid CanvasText;
+  }
+
+  .color-field__range::-moz-range-track {
+    background: Canvas;
+    box-shadow: none;
+    border: 1px solid CanvasText;
+  }
+
+  .color-field__range::-webkit-slider-thumb {
+    background: ButtonText;
+    border-color: ButtonText;
+    box-shadow: none;
+  }
+
+  .color-field__range::-moz-range-thumb {
+    background: ButtonText;
+    border-color: ButtonText;
+    box-shadow: none;
+  }
+}

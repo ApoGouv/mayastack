@@ -1684,6 +1684,87 @@ describe('NumeralViewport: annotation gutters (UI-10, slice 2)', () => {
     });
   });
 
+  /*
+   * UI-15, Part B: while the gutters are shown, the group frames them and the paper together, the
+   * paper's own frame being overlapped at its sides by the opaque gutters. Here: which element
+   * carries which classes; a browser test checks the computed frame at and below 31rem and while
+   * a zoom animates, and the paper's frame being dropped there by the bleed rule in src/index.css.
+   */
+  describe('the group’s frame around the gutters and the paper (UI-15, Part B)', () => {
+    const GROUP_FRAME = [
+      '@min-[31rem]:not-in-data-[zooming]:shadow-sm',
+      '@min-[31rem]:not-in-data-[zooming]:ring-1',
+      '@min-[31rem]:not-in-data-[zooming]:ring-line',
+    ];
+    const PAPER_FRAME = ['shadow-sm', 'ring-1', 'ring-line'];
+    /** The group's classes that draw a frame, conditional or not */
+    const frameClasses = (el: HTMLElement) => classesOf(el).filter((c) => /(^|:)(shadow|ring)(-|$)/.test(c));
+
+    const slots: [string, GutterProps][] = [
+      ['start slot only', { annotationsStart: <i />, numeralHeight: NUMERAL_HEIGHT }],
+      ['end slot only', { annotationsEnd: <i />, numeralHeight: NUMERAL_HEIGHT }],
+      ['both slots', { annotationsStart: <i />, annotationsEnd: <i />, numeralHeight: NUMERAL_HEIGHT }],
+    ];
+
+    for (const [label, props] of slots) {
+      it(`frames the group while its gutters are laid out: ${label}`, () => {
+        const { parts } = renderGutters(props);
+        const { group, paper, start, end } = parts();
+        expect([start, end].every(Boolean), label).toBe(true);
+        expect(frameClasses(group), label).toEqual(GROUP_FRAME);
+        // The rest of the group's classes are as they were
+        expect(classesOf(group).filter((c) => !GROUP_FRAME.includes(c)), label).toEqual(['m-auto', 'flex', 'shrink-0']);
+        // The paper keeps its own frame classes: the bleed rule drops them at rest while the
+        // gutters are shown, and they stay in force below 31rem and while a zoom animates
+        expect(classesOf(paper), label).toEqual(expect.arrayContaining(PAPER_FRAME));
+        expect(paper.getAttribute('data-numeral-gutter-bleed'), label).toBe('');
+      });
+    }
+
+    it('leaves the group unframed without gutters, and the paper exactly as it was', () => {
+      const unframed: [string, GutterProps][] = [
+        ['no slots', {}],
+        ['no slots, with a height', { numeralHeight: NUMERAL_HEIGHT }],
+        ['a slot without a usable height', { annotationsStart: <i />, numeralHeight: 0 }],
+        ['empty slots', { annotationsStart: false, annotationsEnd: null, numeralHeight: NUMERAL_HEIGHT }],
+      ];
+      for (const [label, props] of unframed) {
+        const { parts, unmount } = renderGutters(props);
+        const { group, paper } = parts();
+        expect(group.className, label).toBe('m-auto flex shrink-0');
+        expect(paper.className, label).toBe('m-auto shrink-0 p-3 shadow-sm ring-1 ring-line');
+        expect(paper.hasAttribute('data-numeral-gutter-bleed'), label).toBe(false);
+        unmount();
+      }
+    });
+
+    it('applies the frame only under the gutters’ own 31rem query, and never while a zoom animates', () => {
+      const { parts } = renderGutters({ annotationsStart: <i />, annotationsEnd: <i />, numeralHeight: NUMERAL_HEIGHT });
+      const { group, start, end } = parts();
+      // The very query that shows the gutters, so a hidden gutter is never framed
+      for (const gutter of [start!, end!]) expect(classesOf(gutter)).toContain('@min-[31rem]:flex');
+      for (const name of frameClasses(group)) {
+        expect(name.startsWith('@min-[31rem]:not-in-data-[zooming]:'), name).toBe(true);
+      }
+      // No unconditional frame, and no separate zooming override (it would lose to the query's rules)
+      for (const name of [...PAPER_FRAME, 'in-data-[zooming]:shadow-none', 'in-data-[zooming]:ring-0']) {
+        expect(classesOf(group)).not.toContain(name);
+      }
+    });
+
+    it('follows the gutters appearing and going, keeping the same group element', () => {
+      const { parts, change } = renderGutters();
+      const group = parts().group;
+      expect(frameClasses(group)).toEqual([]);
+      change({ annotationsEnd: <i />, numeralHeight: NUMERAL_HEIGHT });
+      expect(parts().group).toBe(group);
+      expect(frameClasses(group)).toEqual(GROUP_FRAME);
+      change({});
+      expect(parts().group).toBe(group);
+      expect(group.className).toBe('m-auto flex shrink-0');
+    });
+  });
+
   it('mirrors the image: as tall as the numeral at each zoom level, with the paper’s vertical layout', () => {
     const { parts } = renderGutters({ annotationsStart: <i />, annotationsEnd: <i />, numeralHeight: NUMERAL_HEIGHT });
     const zoomIn = screen.getByRole('button', { name: 'Zoom in' });
@@ -1838,8 +1919,15 @@ describe('NumeralViewport: annotations during the zoom animation (UI-10, slice 3
     const marked = [...v.viewer.querySelectorAll('[class]')].filter((el) =>
       el.className.toString().split(' ').some((name) => name.includes('[zooming'))
     );
-    // Only the labels' boxes, in document order
-    expect(marked).toEqual(boxes);
+    // Only the group, whose frame is hidden by the mark (changed deliberately in UI-15, Part B),
+    // then the labels' boxes, in document order
+    const group = v.viewer.querySelector<HTMLElement>('[data-numeral-group]')!;
+    expect(marked).toEqual([group, ...boxes]);
+    expect(group.className.split(' ').filter((name) => name.includes('[zooming'))).toEqual([
+      '@min-[31rem]:not-in-data-[zooming]:shadow-sm',
+      '@min-[31rem]:not-in-data-[zooming]:ring-1',
+      '@min-[31rem]:not-in-data-[zooming]:ring-line',
+    ]);
     for (const id of ['underlay-guide', 'overlay-hairline']) {
       expect(v.image.contains(screen.getByTestId(id))).toBe(true);
       expect(screen.getByTestId(id).className).toBe('');
@@ -1849,6 +1937,23 @@ describe('NumeralViewport: annotations during the zoom animation (UI-10, slice 3
     fireEvent.click(v.zoomIn);
     expect(v.paper.hasAttribute('data-zooming')).toBe(false);
     expect(v.image.hasAttribute('data-zooming')).toBe(false);
+  });
+
+  it('hides the group’s frame by the mark: the group is inside the marked stage only while a zoom animates (UI-15, Part B)', async () => {
+    const v = setup();
+    const group = v.viewer.querySelector<HTMLElement>('[data-numeral-group]')!;
+    // The frame's variant, `not-in-data-[zooming]`, holds while no ancestor is marked
+    const framed = () => group.closest('[data-zooming]') === null;
+    expect(framed()).toBe(true);
+    fireEvent.click(v.zoomIn);
+    expect(group.closest('[data-zooming]')).toBe(v.viewer);
+    expect(framed()).toBe(false);
+    // The group itself is never marked nor animated: it takes its final size at once
+    expect(group.hasAttribute('data-zooming')).toBe(false);
+    expect(v.running()).toBeDefined();
+    v.running()!.finish();
+    await flush();
+    expect(framed()).toBe(true);
   });
 
   it('marks a zoom whose layout fits the stage sideways as `fit`, and one that scrolls sideways as empty', async () => {

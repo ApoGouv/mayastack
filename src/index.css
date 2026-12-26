@@ -77,6 +77,9 @@
   --color-inverse: #2a251d;
   --color-on-inverse: #f6f1e7;
   --color-toggle-thumb: #ffffff;
+  /* Rubine: the off-state indicator dot on a switch's thumb only, the same in both themes (at
+     least 3:1 against toggle-thumb in each). Never a track, text, error or focus colour */
+  --color-rubine: #d10056;
 }
 
 @theme {
@@ -246,12 +249,23 @@
    hidden under the opaque gutters but painted with the paper, so its antialiased edge never lets
    the paper's ring or the stage's backdrop show between it and a gutter. Only while the gutters
    are shown: the paper is marked while there are annotations, and the scroller, then a container,
-   is at least 31rem wide, the gutters' own `@min-[31rem]:flex`. The shadows come first, over the
-   ring's sides (also under the gutters); then Tailwind's own composition of `ring-1` and
-   `shadow-sm` (v4: its registered variables, `0 0 #0000` when unset), in its own order, so both
-   are kept. Offset only, no spread: the ring's top and bottom are not covered. */
+   is at least 31rem wide, the gutters' own `@min-[31rem]:flex`.
+   At rest, the bleed alone: the paper's `ring-1` and `shadow-sm` are dropped, since the numeral
+   group then frames the gutters and the paper together (UI-15, Part B, GROUP_FRAME in
+   NumeralViewport), and the paper's own top and bottom edge and shadow would double the group's.
+   While a zoom animates (the stage has `data-zooming`), the group's frame is hidden, as the group
+   is not animated, and the paper keeps its own frame, drawn moving with it: the bleed first, over
+   the ring's sides (also under the gutters), then Tailwind's own composition of `ring-1` and
+   `shadow-sm` (v4: its registered variables, `0 0 #0000` when unset), in its own order. Offset
+   only, no spread: the ring's top and bottom are not covered. */
 @container (width >= 31rem) {
   [data-numeral-paper][data-numeral-gutter-bleed] {
+    box-shadow:
+      -8px 0 0 0 var(--numeral-gutter-bleed),
+      8px 0 0 0 var(--numeral-gutter-bleed);
+  }
+
+  [data-zooming] [data-numeral-paper][data-numeral-gutter-bleed] {
     box-shadow:
       -8px 0 0 0 var(--numeral-gutter-bleed),
       8px 0 0 0 var(--numeral-gutter-bleed),

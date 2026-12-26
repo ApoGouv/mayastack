@@ -69,6 +69,24 @@ async function exportFile(page: Page, format: 'svg' | 'png') {
 /** Width and height from a PNG's IHDR header */
 const pngSize = (png: Buffer) => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
 
+/**
+ * Applies colours in the Custom Material dialog, as a user does (UI-15 S5b CP4, replacing the
+ * settings panel's colour pickers): opens it from the Custom button, types each hex value in turn,
+ * then Apply. A colour typed is proposed against the other colour as it then stands, and is
+ * rejected below 3:1 (adjustment is off), so callers give an order in which each meets 3:1. The
+ * applied colours are opaque: no control sets a translucent colour since CP4.
+ */
+async function applyCustomColours(page: Page, colours: readonly (readonly ['Glyph colour' | 'Background colour', string])[]) {
+  await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+  const dialog = page.getByRole('dialog', { name: 'Custom material' });
+  await expect(dialog).toBeVisible();
+  for (const [field, hex] of colours) {
+    await dialog.getByRole('group', { name: field }).getByRole('textbox', { name: 'Hex' }).fill(hex);
+  }
+  await dialog.getByRole('button', { name: 'Apply' }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto('./');
 });
@@ -1537,11 +1555,15 @@ test.describe('browser storage', () => {
     await expect(grid).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByRole('button', { name: '📦 Export' })).toBeVisible();
 
-    // Colours too, including the save that waits for the picker to settle, which fails quietly
+    // Colours too, including the save that waits 300 ms, which fails quietly. Changed in UI-15 S5b
+    // CP4: chosen with a material preset, as the colour pickers are gone (not yet run: CP5)
     await page.clock.install();
-    await page.getByRole('button', { name: 'Glyph color:' }).click();
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
-    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /rgba\(0, 0, 0, 0\.95\)/);
+    await page
+      .getByRole('group', { name: 'Stela Material & Glyph Settings' })
+      .locator('[data-material-tile="dark-stela"]')
+      .click();
+    await expect(page.locator('svg.mep-svg')).toHaveAttribute('style', /color: rgb\(242, 202, 80\)/);
+    await expect(page.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(29, 32, 38, 1)');
     await page.clock.runFor(300);
     expect(errors).toEqual([]);
   });
@@ -1553,20 +1575,101 @@ test.describe('browser storage', () => {
       background: svg.querySelector('rect')!.getAttribute('fill'),
     }));
 
-  test('starts from valid saved colours, alpha included, and ignores invalid ones', async ({ page }) => {
+  test('starts from a valid, opaque saved pair, and exports it', async ({ page }) => {
     await page.addInitScript(() => {
+      localStorage.setItem('mayastack:backgroundColor', '{"r":10,"g":20,"b":30,"a":1}');
+      localStorage.setItem('mayastack:glyphColor', '{"r":200,"g":100,"b":0,"a":1}');
+    });
+    await page.reload();
+
+    // The initial 0 is shown: its numeral has both saved colours
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(200, 100, 0)', background: 'rgba(10, 20, 30, 1)' });
+    const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
+    expect(exported).toContain('style="color: rgb(200, 100, 0);"');
+    expect(exported).toContain('fill="rgba(10, 20, 30, 1)"');
+    expect(await page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]))
+      .toEqual(['{"r":10,"g":20,"b":30,"a":1}', '{"r":200,"g":100,"b":0,"a":1}']);
+  });
+
+  test('replaces a translucent or invalid saved pair with Limestone as a whole, removes it, and exports Limestone', async ({ page }) => {
+    // A translucent background and an invalid glyph colour: neither is kept, nor mixed with a default
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('seeded')) return;
+      sessionStorage.setItem('seeded', 'true');
       localStorage.setItem('mayastack:backgroundColor', '{"r":10,"g":20,"b":30,"a":0.5}');
       localStorage.setItem('mayastack:glyphColor', '{"r":300,"g":0,"b":0,"a":1}');
     });
     await page.reload();
 
-    // The initial 0 is shown: its numeral has the saved background and the default glyph colour
-    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(0, 0, 0)', background: 'rgba(10, 20, 30, 0.5)' });
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' });
+    // The replacement is reported in the settings panel, without blocking anything (UI-15 S2)
+    const notice = page
+      .getByRole('group', { name: 'Stela Material & Glyph Settings' })
+      .getByRole('status')
+      .filter({ hasText: 'Your saved colours couldn’t be used, so the Limestone material has been restored.' });
+    await expect(notice).toBeVisible();
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
-    expect(exported).toContain('fill="rgba(10, 20, 30, 0.5)"');
+    expect(exported).toContain('style="color: rgb(20, 23, 29);"');
+    expect(exported).toContain('fill="rgba(250, 248, 245, 1)"');
+    // Both saved entries are removed, so the next load starts from nothing saved
+    const saved = () =>
+      page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
+    expect(await saved()).toEqual([null, null]);
+    // Dismissed for the visit; then, with nothing saved, the next load is Limestone, the default,
+    // without the notice
+    await page.getByRole('button', { name: 'Dismiss notice' }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Stela Material & Glyph Settings' })).toBeFocused();
+    await page.reload();
+    expect(await saved()).toEqual([null, null]);
+    expect(await renderedColours(page)).toEqual({ glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' });
+    await expect(page.getByRole('status').filter({ hasText: 'Limestone material has been restored' })).toHaveCount(0);
   });
 
-  test('saves colours chosen with the picker once they settle, or at once when the page is left', async ({ page }) => {
+  test('fits the unsupported-material notice, with its Dismiss button, inside the settings panel on a narrow screen', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('seeded')) return;
+      sessionStorage.setItem('seeded', 'true');
+      localStorage.setItem('mayastack:backgroundColor', 'x');
+    });
+    await page.reload();
+
+    const panel = page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+    const notice = panel.getByRole('status');
+    const dismiss = panel.getByRole('button', { name: 'Dismiss notice' });
+    await notice.scrollIntoViewIfNeeded();
+    await expect(notice).toBeVisible();
+    const [panelBox, noticeBox, dismissBox] = await Promise.all([panel.boundingBox(), notice.boundingBox(), dismiss.boundingBox()]);
+    // The text wraps beside the button, and both stay within the panel
+    for (const box of [noticeBox!, dismissBox!]) {
+      expect(box.x).toBeGreaterThanOrEqual(panelBox!.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width);
+    }
+    expect(noticeBox!.x + noticeBox!.width).toBeLessThanOrEqual(dismissBox!.x);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    // Dismissed with the keyboard, focus moving to the panel rather than being lost
+    await dismiss.focus();
+    await page.keyboard.press('Enter');
+    await expect(notice).toHaveCount(0);
+    await expect(panel).toBeFocused();
+    // Shown with the shared focus ring, as keyboard focus
+    expect(await panel.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+    // From the panel, Tab goes on to its first control: the material selector's checked preset,
+    // Limestone after the recovery (UI-15 S3). Changed deliberately in UI-15 S7-CP2: the Material
+    // hint's information button comes first
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeFocused();
+    await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeChecked();
+  });
+
+  // Changed in UI-15 S5b CP4: the colours are applied in the Custom Material dialog, as the settings
+  // panel's colour pickers are gone ("saves colours chosen with the picker once they settle, or at
+  // once when the page is left"). Not yet run: CP5
+  test('saves colours applied in the Custom Material dialog 300 ms later, or at once when the page is left', async ({ page }) => {
     // Paused, timers stand still until the test moves them, so only leaving the page can save a
     // waiting colour
     await page.clock.install();
@@ -1576,33 +1679,1147 @@ test.describe('browser storage', () => {
     const saved = () =>
       page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
 
-    // The background colour: saved 300 ms after the last change
-    await page.getByRole('button', { name: 'Background color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
+    // The background colour, over Limestone's glyph: saved 300 ms after Apply, with the glyph
+    // colour, as a pair
+    await applyCustomColours(page, [['Background colour', '#D9E4F0']]);
     await page.clock.runFor(299);
     expect(await saved()).toEqual([null, null]);
     await page.clock.runFor(1);
-    const [background] = await saved();
-    expect(JSON.parse(background!)).toMatchObject({ a: 0.95 });
-    await page.keyboard.press('Escape');
+    const [background, glyph] = await saved();
+    expect(background).toBe('{"r":217,"g":228,"b":240,"a":1}');
+    expect(glyph).toBe('{"r":20,"g":23,"b":29,"a":1}');
 
-    // The glyph colour: left waiting, then saved by the reload
-    await page.getByRole('button', { name: 'Glyph color:' }).click();
-    await page.getByRole('slider', { name: 'Color' }).press('ArrowRight');
-    await page.getByRole('slider', { name: 'Alpha' }).press('ArrowLeft');
-    expect((await saved())[1]).toBeNull();
+    // The glyph colour (dark red): left waiting, then saved with the background by the reload
+    await applyCustomColours(page, [['Glyph colour', '#5A1E14']]);
+    expect(await saved()).toEqual([background, glyph]);
     const chosen = await renderedColours(page);
-    expect(chosen.glyph).not.toBe('rgb(0, 0, 0)');
+    expect(chosen).toEqual({ glyph: 'rgb(90, 30, 20)', background: 'rgba(217, 228, 240, 1)' });
 
     await page.reload();
-    expect(JSON.parse((await saved())[1]!)).toMatchObject({ a: 0.95 });
+    const [restoredBackground, restoredGlyph] = await saved();
+    expect(restoredBackground).toBe(background);
+    expect(restoredGlyph).toBe('{"r":90,"g":30,"b":20,"a":1}');
     expect(await renderedColours(page)).toEqual(chosen);
-    // The export uses the restored colours, alpha included
+    // The export uses the restored colours
     const exported = (await exportFile(page, 'svg')).data.toString('utf-8');
     expect(exported).toContain(`fill="${chosen.background}"`);
-    expect(exported).toMatch(/style="color: rgba\(\d+, \d+, \d+, 0\.95\);?"/);
+    expect(exported).toContain(`style="color: ${chosen.glyph};"`);
   });
+});
+
+test.describe('material selector (UI-15 S3)', () => {
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material' });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  // A tile is the preset's label: users click it, as the radio itself is visually hidden
+  const tileFor = (page: Page, id: string) => materialGroup(page).locator(`[data-material-tile="${id}"]`);
+  const customTile = (page: Page) => tileFor(page, 'custom');
+  const checkedPresets = (page: Page) =>
+    materialGroup(page).getByRole('radio').evaluateAll((radios) =>
+      radios.filter((radio) => (radio as HTMLInputElement).checked).map((radio) => (radio as HTMLInputElement).value)
+    );
+  const renderedColours = (page: Page) =>
+    page.locator('svg.mep-svg').evaluate((svg) => ({
+      glyph: (svg as SVGSVGElement).style.color,
+      background: svg.querySelector('rect')!.getAttribute('fill'),
+    }));
+  const saved = (page: Page) =>
+    page.evaluate(() => [localStorage.getItem('mayastack:backgroundColor'), localStorage.getItem('mayastack:glyphColor')]);
+  const LIMESTONE_COLOURS = { glyph: 'rgb(20, 23, 29)', background: 'rgba(250, 248, 245, 1)' };
+  const DARK_STELA_COLOURS = { glyph: 'rgb(242, 202, 80)', background: 'rgba(29, 32, 38, 1)' };
+  const DARK_STELA_SAVED = ['{"r":29,"g":32,"b":38,"a":1}', '{"r":242,"g":202,"b":80,"a":1}'];
+
+  async function chooseTheme(page: Page, name: 'Light' | 'Dark') {
+    await page.getByRole('button', { name: /^Theme selector/ }).click();
+    await page.getByRole('menuitem', { name }).click();
+    await expect(page.locator('html')).toHaveClass(name === 'Dark' ? /\bdark\b/ : /\blight\b/);
+  }
+
+  // Changed deliberately in UI-15 S5b (CP1): Custom is now a button, the next Tab stop after the group
+  test('moves between the presets with the arrow keys, applying each, and Tab moves on to the Custom button', async ({ page }) => {
+    await expect(preset(page, 'Limestone')).toBeChecked();
+    expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
+
+    // Tab enters the group at the checked preset, shown with the shared focus outline on its tile.
+    // Changed deliberately in UI-15 S7-CP2: after the Material hint's information button
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(materialGroup(page).getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(preset(page, 'Limestone')).toBeFocused();
+    const limestoneTile = materialGroup(page).locator('[data-material-tile="limestone"]');
+    expect(await limestoneTile.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+
+    // An arrow key selects the next preset and applies both its colours at once
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect.poll(() => renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+    // The focus outline follows focus, separate from the selection's ring
+    expect(await limestoneTile.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+
+    // Past the last preset the arrows wrap to the first, never reaching Custom
+    for (const value of ['obsidian-basalt', 'weathered-limestone', 'limestone']) {
+      await page.keyboard.press('ArrowRight');
+      expect(await checkedPresets(page)).toEqual([value]);
+    }
+    await page.keyboard.press('ArrowLeft');
+    expect(await checkedPresets(page)).toEqual(['weathered-limestone']);
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+
+    // Tab leaves the group for the Custom button, without opening it
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    // And on to Show Grid (changed in UI-15 S5b CP4: the colour pickers that came between are
+    // gone; not yet run: CP5)
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('switch', { name: 'Show Grid:' })).toBeFocused();
+  });
+
+  test('saves the chosen preset in the existing format and keeps it selected after a reload', async ({ page }) => {
+    await tileFor(page, 'dark-stela').click();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect.poll(() => saved(page)).toEqual(DARK_STELA_SAVED);
+    await page.reload();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    expect(await renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+  });
+
+  // Changed in UI-15 S5b CP4: the pair is changed in the Custom Material dialog, as the colour
+  // pickers are gone ("shows Custom, with no preset checked, once a colour picker changes the
+  // pair"). Not yet run: CP5
+  test('shows Custom, with no preset checked, once the Custom Material dialog applies a pair that matches no preset', async ({ page }) => {
+    await applyCustomColours(page, [['Background colour', '#D9E4F0']]);
+    expect(await renderedColours(page)).toEqual({ glyph: LIMESTONE_COLOURS.glyph, background: 'rgba(217, 228, 240, 1)' });
+
+    expect(await checkedPresets(page)).toEqual([]);
+    await expect(customTile(page)).toHaveAttribute('data-material-current', 'true');
+    await expect(customTile(page).locator('[data-material-check]')).toBeVisible();
+    await expect(customTile(page)).toContainText('Custom (current material)');
+    // Choosing a preset again replaces the custom pair
+    await tileFor(page, 'limestone').click();
+    await expect(preset(page, 'Limestone')).toBeChecked();
+    await expect(customTile(page)).not.toHaveAttribute('data-material-current');
+    expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
+  });
+
+  test('keeps the material, its colours and its saved values when the theme changes', async ({ page }) => {
+    await tileFor(page, 'dark-stela').click();
+    await expect.poll(() => saved(page)).toEqual(DARK_STELA_SAVED);
+
+    for (const theme of ['Dark', 'Light', 'Dark'] as const) {
+      await chooseTheme(page, theme);
+      await expect(preset(page, 'Dark Stela')).toBeChecked();
+      expect(await renderedColours(page)).toEqual(DARK_STELA_COLOURS);
+      expect(await saved(page)).toEqual(DARK_STELA_SAVED);
+    }
+    // The tiles show the materials' own colours, the same in both themes
+    const swatch = materialGroup(page).locator('[data-material-tile="dark-stela"] [data-material-swatch]');
+    const darkImage = await swatch.evaluate((el) => getComputedStyle(el).backgroundImage);
+    await chooseTheme(page, 'Light');
+    expect(await swatch.evaluate((el) => getComputedStyle(el).backgroundImage)).toBe(darkImage);
+    expect(darkImage).toContain('rgb(242, 202, 80)');
+    expect(darkImage).toContain('rgb(29, 32, 38)');
+  });
+
+  test('fits all five tiles inside the settings panel at 320 px, without horizontal overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await materialGroup(page).scrollIntoViewIfNeeded();
+    const panelBox = (await settingsPanel(page).boundingBox())!;
+    const tiles = materialGroup(page).locator('[data-material-tile]');
+    await expect(tiles).toHaveCount(5);
+    for (const tile of await tiles.all()) {
+      await expect(tile).toBeVisible();
+      const box = (await tile.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(panelBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  for (const theme of ['Light', 'Dark'] as const) {
+    test(`shows a preset's exact colours in a tooltip on hover, in inverse colours, in the ${theme} theme`, async ({ page }) => {
+      await chooseTheme(page, theme);
+      const tooltip = page.getByRole('tooltip');
+      await tileFor(page, 'obsidian-basalt').hover();
+      await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+      // Two labelled lines, the first above the second: Glyphs, then Background, as in the tile
+      const lines = tooltip.locator('[data-material-colour]');
+      await expect(lines).toHaveText(['Glyphs: #E8DFD1', 'Background: #090B0E']);
+      expect((await lines.nth(0).boundingBox())!.y).toBeLessThan((await lines.nth(1).boundingBox())!.y);
+      // Each line starts with a small rounded square of its colour, outlined, hidden from
+      // assistive technology, before its text, both lines' swatches in one column
+      const swatches = await lines.evaluateAll((els) =>
+        els.map((line) => {
+          const swatch = line.querySelector<HTMLElement>('[data-material-colour-swatch]')!;
+          const s = getComputedStyle(swatch);
+          const box = swatch.getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(line);
+          text.setStartAfter(swatch);
+          return {
+            first: line.firstElementChild === swatch,
+            hidden: swatch.getAttribute('aria-hidden'),
+            colour: s.backgroundColor,
+            radius: s.borderTopLeftRadius,
+            border: [s.borderTopWidth, s.borderTopStyle],
+            size: [box.width, box.height],
+            left: box.left,
+            gap: text.getBoundingClientRect().left - box.right,
+            centred: Math.abs(box.top + box.height / 2 - (line.getBoundingClientRect().top + line.getBoundingClientRect().height / 2)),
+          };
+        })
+      );
+      expect(swatches.map((s) => s.colour)).toEqual(['rgb(232, 223, 209)', 'rgb(9, 11, 14)']);
+      for (const s of swatches) {
+        expect(s.first).toBe(true);
+        expect(s.hidden).toBe('true');
+        expect(s.size).toEqual([10, 10]);
+        expect(s.radius).toBe('2px');
+        expect(s.border).toEqual(['1px', 'solid']);
+        expect(s.gap).toBeCloseTo(6, 0);
+        expect(s.centred).toBeLessThanOrEqual(1);
+      }
+      expect(swatches[0].left).toBe(swatches[1].left);
+      // Above the tile
+      expect((await tooltip.boundingBox())!.y + (await tooltip.boundingBox())!.height).toBeLessThanOrEqual(
+        (await tileFor(page, 'obsidian-basalt').boundingBox())!.y
+      );
+      // Inverse colours, legible in either theme
+      const colours = await tooltip.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+      expect(colours[0]).not.toBe(colours[1]);
+      // Hovering shows, it does not select
+      expect(await checkedPresets(page)).toEqual(['limestone']);
+
+      await tileFor(page, 'dark-stela').hover();
+      await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+      // Clicking through the tooltip's neighbourhood still selects: it never takes the pointer
+      await tileFor(page, 'dark-stela').click();
+      await expect(preset(page, 'Dark Stela')).toBeChecked();
+
+      await page.mouse.move(0, 0);
+      await expect(tooltip).toHaveCount(0);
+      // Changed deliberately in UI-15 S5b (CP3c): the Custom tile has its own. While a preset is
+      // current, it invites a custom material (not yet run: CP5)
+      await customTile(page).hover();
+      await expect(tooltip).toHaveText('Create your own stela colours');
+    });
+  }
+
+  test('shows the focused preset’s colours on keyboard focus, follows the arrow keys, and closes with Escape', async ({ page }) => {
+    // Changed deliberately in UI-15 S7-CP2: the tooltip shown, excluding one closing. Tab now
+    // passes the Material hint's button first; as the preset's tooltip opens, the coordinator hides
+    // that hint at once (`visibility: hidden`, never painted beside it), but react-tooltip keeps its
+    // element, with its closing class, until its fade's end unmounts it
+    const tooltip = page.locator('[role="tooltip"]:not(.react-tooltip__closing)');
+    // Tab follows the previous focus at once: the tooltip still opens (react-tooltip's own focus
+    // handling dropped a focus change within 50 ms of the previous one). Changed deliberately in
+    // UI-15 S7-CP2: the Material hint's information button comes first, its hint shown, then
+    // replaced by the preset's colours
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(materialGroup(page).getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(preset(page, 'Limestone')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #14171D Background: #FAF8F5');
+    // The radio is described by the same colours, whether or not the tooltip is open
+    await expect(preset(page, 'Limestone')).toHaveAccessibleDescription('Glyphs: #14171D Background: #FAF8F5');
+    await expect(preset(page, 'Limestone')).toHaveAccessibleName('Limestone');
+
+    // The arrow keys still move and select, and the tooltip follows focus
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toBeChecked();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    // The focus outline is still on the focused tile
+    expect(await tileFor(page, 'dark-stela').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+
+    // Escape closes the tooltip only: focus and the selection stay, and the arrows still work
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(preset(page, 'Dark Stela')).toHaveAccessibleDescription('Glyphs: #F2CA50 Background: #1D2026');
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Obsidian Basalt')).toBeChecked();
+    await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+
+    // Keys pressed in quick succession: the tooltip shows the preset finally focused, never an
+    // earlier one (react-tooltip's own listeners dropped changes within 50 ms of each other)
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await expect(preset(page, 'Weathered Limestone')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #101319 Background: #C7BC9F');
+
+    // Tab leaves the group for the Custom button (UI-15 S5b); the shared tooltip follows focus
+    // to it, inviting a custom material while a preset is current (CP3c)
+    await page.keyboard.press('Tab');
+    await expect(settingsPanel(page).getByRole('button', { name: 'Custom', exact: true })).toBeFocused();
+    await expect(tooltip).toHaveText('Create your own stela colours');
+
+    // Escape also dismisses the Custom tile's tooltip.
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  test('keeps every preset’s tooltip inside the screen at 320 px', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await materialGroup(page).scrollIntoViewIfNeeded();
+    const tooltip = page.getByRole('tooltip');
+    for (const [id, text] of [
+      ['limestone', 'Glyphs: #14171D Background: #FAF8F5'],
+      ['dark-stela', 'Glyphs: #F2CA50 Background: #1D2026'],
+      ['obsidian-basalt', 'Glyphs: #E8DFD1 Background: #090B0E'],
+      ['weathered-limestone', 'Glyphs: #101319 Background: #C7BC9F'],
+    ] as const) {
+      await tileFor(page, id).hover();
+      await expect(tooltip).toHaveText(text);
+      // Wait for it to be placed, then check it lies fully on screen
+      await expect.poll(async () => {
+        const box = (await tooltip.boundingBox())!;
+        return box.x >= 0 && box.y >= 0 && box.x + box.width <= 320 && box.y + box.height <= 640;
+      }, id).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test('keeps the selection perceivable in forced-colours mode', async ({ page }) => {
+    await page.emulateMedia({ forcedColors: 'active' });
+    await tileFor(page, 'dark-stela').click();
+    const tile = (id: string) => materialGroup(page).locator(`[data-material-tile="${id}"]`);
+    const border = (id: string) => tile(id).evaluate((el) => getComputedStyle(el).borderTopColor);
+
+    // The selected tile's border takes the system highlight, unlike the others; its check stays
+    expect(await border('dark-stela')).not.toBe(await border('limestone'));
+    expect(await border('dark-stela')).not.toBe(await border('custom'));
+    await expect(tile('dark-stela').locator('[data-material-check]')).toBeVisible();
+    await expect(tile('limestone').locator('[data-material-check]')).toHaveCount(0);
+    // The swatches keep the materials' own colours
+    expect(await tile('dark-stela').locator('[data-material-swatch]').evaluate((el) => getComputedStyle(el).backgroundImage))
+      .toContain('rgb(242, 202, 80)');
+    // Keyboard focus still shows its outline
+    await preset(page, 'Dark Stela').focus();
+    await page.keyboard.press('ArrowRight');
+    expect(await tile('obsidian-basalt').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+  });
+});
+
+test.describe('settings hint tooltips (UI-15 S7-CP2)', () => {
+  const MATERIAL_HINT =
+    'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.';
+  const SWITCH_HINTS = [
+    ['Show Grid:', 'Draws a grid behind the numeral, in the viewer and in SVG and PNG exports.'],
+    ['Show Place Tier Guides:', 'Shades a card behind each place tier of the numeral.'],
+    ['Show Dividing Hairlines:', 'Draws a thin line between neighbouring place tiers.'],
+    // Changed deliberately in UI-15's S7 follow-up: the narrow-width note, moved from the Viewer guides paragraph
+    [
+      'Show Tier Annotations:',
+      "Shows each tier's power of 20 and, in Number mode, its digit. On narrow viewer widths, tier annotations are hidden.",
+    ],
+  ] as const;
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material', exact: true });
+  const aboutMaterial = (page: Page) => settingsPanel(page).getByRole('button', { name: 'About Material', exact: true });
+  const toggle = (page: Page, name: string) => settingsPanel(page).getByRole('switch', { name, exact: true });
+  const labelOf = (page: Page, name: string) => settingsPanel(page).locator('label', { hasText: name });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  const customTile = (page: Page) => materialGroup(page).locator('[data-material-tile="custom"]');
+  /**
+   * The tooltip shown: neither closing (`react-tooltip__closing`, react-tooltip's 150 ms fade-out,
+   * after which it is removed) nor dismissed (hidden at once, `invisible`, UI-15 S7-CP2 corrections)
+   */
+  const shownTooltip = (page: Page) => page.locator('[role="tooltip"]:not(.react-tooltip__closing):not(.invisible)');
+
+  test('names the Material group "Material" alone, and its button "About Material", described by the hint', async ({ page }) => {
+    await expect(materialGroup(page)).toHaveCount(1);
+    await expect(materialGroup(page)).toHaveAccessibleName('Material');
+    await expect(aboutMaterial(page)).toHaveAccessibleName('About Material');
+    await expect(aboutMaterial(page)).toHaveAccessibleDescription(MATERIAL_HINT);
+    for (const [name, hint] of SWITCH_HINTS) {
+      await expect(toggle(page, name)).toHaveAccessibleName(name);
+      await expect(toggle(page, name)).toHaveAccessibleDescription(hint);
+    }
+
+    // While the hint is shown, the button's description is still its own, once: react-tooltip
+    // describes only the icon it is placed on, which is hidden from assistive technology
+    await aboutMaterial(page).focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    const tooltip = shownTooltip(page);
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await expect(aboutMaterial(page)).toHaveAccessibleDescription(MATERIAL_HINT);
+    const tooltipId = await tooltip.getAttribute('id');
+    const referrers = await page.evaluate(
+      (id) => [...document.querySelectorAll(`[aria-describedby~="${id}"]`)].map((el) => ({
+        hidden: el.closest('[aria-hidden="true"]') !== null,
+        insideButton: el.closest('[data-material-hint-button]') !== null,
+      })),
+      tooltipId
+    );
+    expect(referrers).toEqual([{ hidden: true, insideButton: true }]);
+  });
+
+  test('gives the About Material button a target of at least 24 × 24 px, without changing the legend’s height', async ({ page }) => {
+    for (const width of [320, 375, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await aboutMaterial(page).scrollIntoViewIfNeeded();
+      const box = (await aboutMaterial(page).boundingBox())!;
+      expect(box.width, `${width}px`).toBeGreaterThanOrEqual(24);
+      expect(box.height, `${width}px`).toBeGreaterThanOrEqual(24);
+      // Not overlapping the label before it
+      const label = (await materialGroup(page).getByText('Material', { exact: true }).boundingBox())!;
+      expect(box.x, `${width}px`).toBeGreaterThanOrEqual(label.x + label.width - 0.5);
+      // The legend keeps the line height of its small text
+      const legendHeight = await materialGroup(page).locator('legend').evaluate((el) => el.getBoundingClientRect().height);
+      expect(legendHeight, `${width}px`).toBeLessThanOrEqual(20.5);
+    }
+  });
+
+  test('shows each hint on keyboard focus, with Escape closing it only; the Material button shows it on Enter and Space too', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(aboutMaterial(page)).toBeFocused();
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await expect(aboutMaterial(page)).toBeFocused();
+    // Activation shows it, and again shows it rather than closing it
+    await page.keyboard.press('Enter');
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await page.keyboard.press('Space');
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    for (const [name, hint] of SWITCH_HINTS) {
+      await toggle(page, name).focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(toggle(page, name)).toBeFocused();
+      await expect(tooltip, name).toHaveText(hint);
+      await expect(tooltip).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(tooltip, name).toHaveCount(0);
+      await expect(toggle(page, name)).toBeFocused();
+      await expect(toggle(page, name)).toHaveAttribute('aria-checked', 'false');
+    }
+  });
+
+  test('shows a hint on hovering a switch’s label or icon, never the switch, and none on a mouse click', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    const [name, hint] = SWITCH_HINTS[0];
+    await toggle(page, name).hover();
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await labelOf(page, name).hover();
+    await expect(tooltip).toHaveText(hint);
+    await toggle(page, name).hover();
+    await expect(tooltip).toHaveCount(0);
+    await toggle(page, name).locator('xpath=..').locator('[data-hint-icon]').hover();
+    await expect(tooltip).toHaveText(hint);
+    await page.mouse.move(0, 0);
+    await expect(tooltip).toHaveCount(0);
+    // A click on the switch (not keyboard focus) shows no hint
+    await toggle(page, name).click();
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await toggle(page, name).click();
+  });
+
+  test('shows one tooltip at a time between the presets and the hints, never restoring the one displaced', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    // A focused preset, then a hovered hint
+    await preset(page, 'Limestone').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    await labelOf(page, 'Show Grid:').hover();
+    await expect(tooltip).toHaveText(SWITCH_HINTS[0][1]);
+    // The preset's is removed once faded out, not merely hidden
+    await expect(page.getByRole('tooltip')).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+
+    // A focused switch's hint, then a hovered preset
+    await toggle(page, 'Show Place Tier Guides:').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(tooltip).toHaveText(SWITCH_HINTS[1][1]);
+    await materialGroup(page).locator('[data-material-tile="obsidian-basalt"]').hover();
+    await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+    await expect(page.getByRole('tooltip')).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  test('closes a hint left open as Custom opens from the keyboard, so the first Escape closes the dialog', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    // Custom has keyboard focus, then the pointer rests on a hint area
+    await preset(page, 'Limestone').focus();
+    await page.keyboard.press('Tab');
+    await expect(customTile(page)).toBeFocused();
+    await expect(tooltip).toHaveText('Create your own stela colours');
+    await labelOf(page, 'Show Grid:').hover();
+    await expect(tooltip).toHaveText(SWITCH_HINTS[0][1]);
+
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(tooltip).toHaveCount(0);
+    // The first Escape closes the dialog, focus returning to Custom
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(customTile(page)).toBeFocused();
+    // No tooltip comes back, while the pointer stays still
+    await page.waitForTimeout(300);
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  for (const width of [320, 375]) {
+    test(`keeps every hint inside the screen at ${width} px, with the switch rows fitting the panel`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 });
+      const tooltip = shownTooltip(page);
+      const onScreen = async () => {
+        const box = (await tooltip.boundingBox())!;
+        return box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= 640;
+      };
+      await aboutMaterial(page).scrollIntoViewIfNeeded();
+      await aboutMaterial(page).hover();
+      await expect(tooltip).toHaveText(MATERIAL_HINT);
+      await expect.poll(onScreen, 'Material').toBe(true);
+      const panelBox = (await settingsPanel(page).boundingBox())!;
+      for (const [name, hint] of SWITCH_HINTS) {
+        await labelOf(page, name).scrollIntoViewIfNeeded();
+        await labelOf(page, name).hover();
+        await expect(tooltip).toHaveText(hint);
+        await expect.poll(onScreen, name).toBe(true);
+        // The label, its icon and the switch stay within the panel
+        for (const box of [
+          (await labelOf(page, name).boundingBox())!,
+          (await toggle(page, name).locator('xpath=..').locator('[data-hint-icon]').boundingBox())!,
+          (await toggle(page, name).boundingBox())!,
+        ]) {
+          expect(box.x, name).toBeGreaterThanOrEqual(panelBox.x);
+          expect(box.x + box.width, name).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+        }
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+  }
+});
+
+/*
+ * UI-15 S7-CP2 corrections, in Chromium: a dismissed tooltip hidden at once; hover suppressed after
+ * the Custom dialog for a pointer that has not moved; react-tooltip's lost reopen recovered; the
+ * placement above or below, never beside, clear of the control's focus ring; forced colours.
+ */
+test.describe('settings and preset tooltips: corrections (UI-15 S7-CP2 corrections)', () => {
+  const GRID_HINT = 'Draws a grid behind the numeral, in the viewer and in SVG and PNG exports.';
+  const GUIDES_HINT = 'Shades a card behind each place tier of the numeral.';
+  const INVITATION = 'Create your own stela colours';
+  const SWITCHES = ['Show Grid:', 'Show Place Tier Guides:', 'Show Dividing Hairlines:', 'Show Tier Annotations:'] as const;
+  const PRESETS = ['Limestone', 'Dark Stela', 'Obsidian Basalt', 'Weathered Limestone'] as const;
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material', exact: true });
+  const aboutMaterial = (page: Page) => settingsPanel(page).getByRole('button', { name: 'About Material', exact: true });
+  const toggle = (page: Page, name: string) => settingsPanel(page).getByRole('switch', { name, exact: true });
+  const labelOf = (page: Page, name: string) => settingsPanel(page).locator('label', { hasText: name });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  const tileOf = (page: Page, name: string) => preset(page, name).locator('xpath=ancestor::label[1]');
+  const customTile = (page: Page) => materialGroup(page).locator('[data-material-tile="custom"]');
+  /** Painted: rendered, visible and not fully transparent, whether shown or fading out */
+  const paintedTexts = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[role="tooltip"]')]
+        .filter((tooltip) => {
+          const style = getComputedStyle(tooltip);
+          return style.visibility === 'visible' && parseFloat(style.opacity) > 0;
+        })
+        .map((tooltip) => tooltip.textContent)
+    );
+  /** Waits until exactly this tooltip is painted, at its full opacity */
+  const expectShownAlone = (page: Page, text: string) =>
+    expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"]')]
+            .filter((tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0)
+            .map((tooltip) => `${tooltip.textContent}@${getComputedStyle(tooltip).opacity}`)
+        )
+      )
+      .toEqual([expect.stringMatching(new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@(0\\.9|1)$`))]);
+  /** Keyboard use first, so a script's focus is shown (`:focus-visible`), as Chromium decides it */
+  const useKeyboard = async (page: Page) => {
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+  };
+
+  /** Records, every frame, the tooltips painted and whether a dialog is open, until stopped */
+  async function startFrameSampler(page: Page) {
+    await page.evaluate(() => {
+      const frames: { painted: string[]; dialog: boolean }[] = [];
+      let running = true;
+      const tick = () => {
+        if (!running) return;
+        frames.push({
+          painted: [...document.querySelectorAll('[role="tooltip"]')]
+            .filter((tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0)
+            .map((tooltip) => tooltip.textContent ?? ''),
+          dialog: document.querySelector('dialog[open]') !== null,
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      (window as unknown as { stopSampler: () => typeof frames }).stopSampler = () => {
+        running = false;
+        return frames;
+      };
+    });
+  }
+  const stopFrameSampler = (page: Page) =>
+    page.evaluate(() => (window as unknown as { stopSampler: () => { painted: string[]; dialog: boolean }[] }).stopSampler());
+
+  /** The most tooltip nodes in Chromium's accessibility tree, read repeatedly for `ms` */
+  async function mostAccessibleTooltips(page: Page, ms: number) {
+    const cdp = await page.context().newCDPSession(page);
+    let most = 0;
+    let reads = 0;
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as { nodes: { ignored: boolean; role?: { value: string } }[] };
+      most = Math.max(most, nodes.filter((node) => !node.ignored && node.role?.value === 'tooltip').length);
+      reads++;
+    }
+    await cdp.detach();
+    return { most, reads };
+  }
+
+  const OWNERSHIP_CASES: { name: string; first: (page: Page) => Promise<void>; second: (page: Page) => Promise<void> }[] = [
+    {
+      name: 'a focused preset, then a hovered hint',
+      first: async (page) => {
+        await preset(page, 'Dark Stela').focus();
+        await expectShownAlone(page, 'Glyphs: #F2CA50 Background: #1D2026');
+      },
+      second: (page) => labelOf(page, 'Show Grid:').hover(),
+    },
+    {
+      name: 'a focused switch, then a hovered preset',
+      first: async (page) => {
+        await toggle(page, 'Show Place Tier Guides:').focus();
+        await expectShownAlone(page, GUIDES_HINT);
+      },
+      second: (page) => tileOf(page, 'Obsidian Basalt').hover(),
+    },
+    {
+      name: 'Tab from About Material to a preset',
+      first: async (page) => {
+        await aboutMaterial(page).focus();
+        await expectShownAlone(page, 'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.');
+      },
+      second: (page) => page.keyboard.press('Tab'),
+    },
+  ];
+
+  for (const { name, first, second } of OWNERSHIP_CASES) {
+    test(`never paints or exposes two tooltips at once: ${name}`, async ({ page }) => {
+      await useKeyboard(page);
+      await first(page);
+      await startFrameSampler(page);
+      const [, tree] = await Promise.all([second(page), mostAccessibleTooltips(page, 400)]);
+      await page.waitForTimeout(100);
+      const frames = await stopFrameSampler(page);
+      expect(frames.length).toBeGreaterThan(10);
+      for (const frame of frames) expect(frame.painted.length, JSON.stringify(frame)).toBeLessThanOrEqual(1);
+      expect(tree.most).toBeLessThanOrEqual(1);
+      // The newer tooltip is shown in the end
+      expect(frames.at(-1)!.painted).toHaveLength(1);
+    });
+  }
+
+  test('paints and exposes no tooltip once the Custom dialog opens', async ({ page }) => {
+    await useKeyboard(page);
+    await customTile(page).focus();
+    await expectShownAlone(page, INVITATION);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+    await startFrameSampler(page);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    const tree = await mostAccessibleTooltips(page, 300);
+    const frames = await stopFrameSampler(page);
+    const withDialog = frames.filter((frame) => frame.dialog);
+    expect(withDialog.length).toBeGreaterThan(5);
+    for (const frame of withDialog) expect(frame.painted, JSON.stringify(frame)).toEqual([]);
+    expect(tree.most).toBe(0);
+  });
+
+  const ORDINARY_CLOSES: { name: string; open: (page: Page) => Promise<void>; close: (page: Page) => Promise<void> }[] = [
+    {
+      name: 'Escape',
+      open: (page) => toggle(page, 'Show Grid:').focus(),
+      close: (page) => page.keyboard.press('Escape'),
+    },
+    {
+      name: 'blur',
+      open: (page) => toggle(page, 'Show Grid:').focus(),
+      close: (page) => toggle(page, 'Show Grid:').blur(),
+    },
+    {
+      name: 'pointer leave',
+      open: async (page) => {
+        // Nothing focused, so leaving closes the hint rather than showing a focused one
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await labelOf(page, 'Show Grid:').hover();
+      },
+      close: (page) => page.mouse.move(1, 1),
+    },
+  ];
+
+  for (const { name, open, close } of ORDINARY_CLOSES) {
+    test(`keeps the fade-out for an ordinary close: ${name}`, async ({ page }) => {
+      await useKeyboard(page);
+      await open(page);
+      await expect.poll(() => paintedTexts(page)).toHaveLength(1);
+      await page.waitForTimeout(200);
+      // Sampling every frame from before the close
+      await page.evaluate(() => {
+        const seen: number[] = [];
+        let running = true;
+        const tick = () => {
+          if (!running) return;
+          for (const tooltip of document.querySelectorAll('[role="tooltip"].react-tooltip__closing')) {
+            if (getComputedStyle(tooltip).visibility === 'visible') seen.push(parseFloat(getComputedStyle(tooltip).opacity));
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        (window as unknown as { stopFade: () => number[] }).stopFade = () => {
+          running = false;
+          return seen;
+        };
+      });
+      await close(page);
+      await page.waitForTimeout(400);
+      const seen = await page.evaluate(() => (window as unknown as { stopFade: () => number[] }).stopFade());
+      // Visible, fading, between full and none
+      expect(seen.some((opacity) => opacity > 0.05 && opacity < 0.85)).toBe(true);
+    });
+  }
+
+  test('keeps the presets’ tooltip moving between tiles as before: never hidden, ending on the hovered tile', async ({ page }) => {
+    await tileOf(page, 'Limestone').hover();
+    await expectShownAlone(page, 'Glyphs: #14171D Background: #FAF8F5');
+    await startFrameSampler(page);
+    const hidden = page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          let seen = false;
+          const start = performance.now();
+          const tick = () => {
+            if (document.querySelector('[role="tooltip"].invisible')) seen = true;
+            if (performance.now() - start < 400) requestAnimationFrame(tick);
+            else resolve(seen);
+          };
+          requestAnimationFrame(tick);
+        })
+    );
+    await tileOf(page, 'Dark Stela').hover();
+    expect(await hidden).toBe(false);
+    const frames = await stopFrameSampler(page);
+    for (const frame of frames) expect(frame.painted.length).toBeLessThanOrEqual(1);
+    await expectShownAlone(page, 'Glyphs: #F2CA50 Background: #1D2026');
+  });
+
+  test('never loses a tooltip reopened 100–200 ms after Escape closed it: presets and settings hints', async ({ page }) => {
+    test.setTimeout(120_000);
+    await useKeyboard(page);
+    const sweep = (pair: { first: string; second: string; expected: string }) =>
+      page.evaluate(async ({ first, second, expected }) => {
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+        const painted = () =>
+          [...document.querySelectorAll('[role="tooltip"]')].filter(
+            (tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0.5
+          );
+        const lost: number[] = [];
+        let trials = 0;
+        for (let delay = 100; delay <= 200; delay += 4) {
+          (document.querySelector(first) as HTMLElement).focus();
+          await wait(300);
+          document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          await wait(delay);
+          (document.querySelector(second) as HTMLElement).focus();
+          await wait(400);
+          trials++;
+          if (!painted().some((tooltip) => tooltip.textContent === expected)) lost.push(delay);
+        }
+        return { trials, lost };
+      }, pair);
+    const presets = await sweep({
+      first: 'input[type="radio"][value="limestone"]',
+      second: 'input[type="radio"][value="dark-stela"]',
+      expected: 'Glyphs: #F2CA50 Background: #1D2026',
+    });
+    const switchIds = await Promise.all(['Show Grid:', 'Show Place Tier Guides:'].map((name) => toggle(page, name).getAttribute('id')));
+    const hints = await sweep({ first: `[id="${switchIds[0]}"]`, second: `[id="${switchIds[1]}"]`, expected: GUIDES_HINT });
+    expect(presets.lost).toEqual([]);
+    expect(hints.lost).toEqual([]);
+  });
+
+  for (const width of [375, 1280]) {
+    test.describe(`with the pointer still as the Custom dialog closes, at ${width} px`, () => {
+      test.beforeEach(async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+      });
+
+      test('shows no hint for a pointer resting on a hint area, until it leaves and enters again', async ({ page }) => {
+        await useKeyboard(page);
+        await labelOf(page, 'Show Grid:').scrollIntoViewIfNeeded();
+        await labelOf(page, 'Show Grid:').hover();
+        await expectShownAlone(page, GRID_HINT);
+        await customTile(page).focus();
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(customTile(page)).toBeFocused();
+        await page.waitForTimeout(400);
+        expect(await paintedTexts(page)).toEqual([]);
+        // A real leave and enter
+        await page.mouse.move(1, 1);
+        await labelOf(page, 'Show Grid:').hover();
+        await expectShownAlone(page, GRID_HINT);
+      });
+
+      test('shows no tooltip for a pointer resting on the Custom tile, until it leaves and enters again', async ({ page }) => {
+        await customTile(page).scrollIntoViewIfNeeded();
+        await customTile(page).click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await page.waitForTimeout(400);
+        expect(await paintedTexts(page)).toEqual([]);
+        await page.mouse.move(1, 1);
+        await customTile(page).hover();
+        await expectShownAlone(page, INVITATION);
+      });
+    });
+  }
+
+  test('shows a hint at once on the first hover after the dialog, for a pointer moved away while it was open', async ({ page }) => {
+    await useKeyboard(page);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+    await customTile(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.mouse.move(5, 5, { steps: 3 });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+  });
+
+  /**
+   * The shown tooltip, its arrow and the focused control's focus-ring box (the control grown by its
+   * outline's offset and width: a preset's ring is on its tile), with the screen's size
+   */
+  const measureFocused = (page: Page) =>
+    page.evaluate(() => {
+      const box = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      const tooltip = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')].find(
+        (t) => getComputedStyle(t).visibility === 'visible' && t.classList.contains('react-tooltip__show')
+      )!;
+      const active = document.activeElement as HTMLElement;
+      const ringElement = active.matches('input[type="radio"]') ? active.closest('label')! : active;
+      const style = getComputedStyle(ringElement);
+      const grow = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+      const r = ringElement.getBoundingClientRect();
+      return {
+        place: [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!.replace('react-tooltip__place-', ''),
+        tooltip: box(tooltip.getBoundingClientRect()),
+        arrow: box(tooltip.querySelector('.react-tooltip-arrow')!.getBoundingClientRect()),
+        ring: { left: r.left - grow, top: r.top - grow, right: r.right + grow, bottom: r.bottom + grow },
+        outline: { style: style.outlineStyle, width: parseFloat(style.outlineWidth), focusVisible: active.matches(':focus-visible') },
+        opacity: getComputedStyle(tooltip).opacity,
+        border: { style: getComputedStyle(tooltip).borderTopStyle, width: parseFloat(getComputedStyle(tooltip).borderTopWidth) },
+        colours: { background: getComputedStyle(tooltip).backgroundColor, text: getComputedStyle(tooltip).color },
+        screen: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
+      };
+    });
+  type Box = { left: number; top: number; right: number; bottom: number };
+  const intersects = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  /** The system colours in forced-colours mode, as a probe element computes them */
+  const systemColours = (page: Page) =>
+    page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'background: Canvas; color: CanvasText; position: fixed;';
+      document.body.append(probe);
+      const colours = { background: getComputedStyle(probe).backgroundColor, text: getComputedStyle(probe).color };
+      probe.remove();
+      return colours;
+    });
+
+  const MODES = [
+    { name: 'light', colorScheme: 'light', forcedColors: 'none' },
+    { name: 'dark', colorScheme: 'dark', forcedColors: 'none' },
+    { name: 'forced colours', colorScheme: 'light', forcedColors: 'active' },
+  ] as const;
+  const SIZES = [
+    { width: 320, height: 640 },
+    { width: 375, height: 667 },
+    { width: 768, height: 1024 },
+    { width: 1280, height: 800 },
+  ] as const;
+
+  for (const mode of MODES) {
+    for (const size of SIZES) {
+      test(`keeps every panel and preset tooltip above or below its control, clear of its focus ring: ${size.width} px, ${mode.name}`, async ({ page }) => {
+        test.setTimeout(90_000);
+        await page.emulateMedia({ colorScheme: mode.colorScheme, forcedColors: mode.forcedColors });
+        await page.setViewportSize(size);
+        await page.goto('./');
+        await useKeyboard(page);
+        const system = mode.forcedColors === 'active' ? await systemColours(page) : null;
+        const controls: [string, () => ReturnType<Page['locator']>][] = [
+          ['About Material', () => aboutMaterial(page)],
+          ...PRESETS.map((name): [string, () => ReturnType<Page['locator']>] => [name, () => preset(page, name)]),
+          ['Custom', () => customTile(page)],
+          ...SWITCHES.map((name): [string, () => ReturnType<Page['locator']>] => [name, () => toggle(page, name)]),
+        ];
+        for (const [name, control] of controls) {
+          await control().focus();
+          await expect.poll(() => page.evaluate(() =>
+            [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+          ), name).toBe(true);
+          const m = await measureFocused(page);
+          expect(['top', 'bottom'], name).toContain(m.place);
+          expect(intersects(m.tooltip, m.ring), `${name}: tooltip over the focus ring ${JSON.stringify(m)}`).toBe(false);
+          expect(intersects(m.arrow, m.ring), `${name}: arrow over the focus ring ${JSON.stringify(m)}`).toBe(false);
+          expect(m.tooltip.left, name).toBeGreaterThanOrEqual(0);
+          expect(m.tooltip.right, name).toBeLessThanOrEqual(m.screen.width);
+          expect(m.tooltip.top, name).toBeGreaterThanOrEqual(0);
+          expect(m.tooltip.bottom, name).toBeLessThanOrEqual(m.screen.height);
+          expect(m.screen.scrollWidth, name).toBeLessThanOrEqual(m.screen.width);
+          expect(m.outline, name).toEqual({ style: 'solid', width: 2, focusVisible: true });
+          if (system) {
+            expect(m.opacity, name).toBe('1');
+            expect(m.border.style, name).toBe('solid');
+            expect(m.border.width, name).toBeGreaterThanOrEqual(1);
+            expect(m.colours, name).toEqual(system);
+          }
+        }
+      });
+    }
+  }
+
+  for (const size of SIZES) {
+    test(`keeps hovered hints and preset tooltips clear of their controls: ${size.width} px`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const cases: [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>][] = [
+        ['About Material', () => aboutMaterial(page), () => aboutMaterial(page)],
+        ...SWITCHES.map((name): [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>] => [name, () => labelOf(page, name), () => toggle(page, name)]),
+        ...PRESETS.map((name): [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>] => [name, () => tileOf(page, name), () => tileOf(page, name)]),
+        ['Custom', () => customTile(page), () => customTile(page)],
+      ];
+      for (const [name, target, control] of cases) {
+        await target().scrollIntoViewIfNeeded();
+        await target().hover();
+        await expect.poll(() => page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+        ), name).toBe(true);
+        const controlBox = (await control().boundingBox())!;
+        const ring = { left: controlBox.x - 4, top: controlBox.y - 4, right: controlBox.x + controlBox.width + 4, bottom: controlBox.y + controlBox.height + 4 };
+        const { tooltip, arrow, place } = await page.evaluate(() => {
+          const t = [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].find((el) => getComputedStyle(el).visibility === 'visible')!;
+          const b = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+          return { tooltip: b(t.getBoundingClientRect()), arrow: b(t.querySelector('.react-tooltip-arrow')!.getBoundingClientRect()), place: t.className.match(/react-tooltip__place-(\w+)/)![1] };
+        });
+        expect(['top', 'bottom'], name).toContain(place);
+        expect(intersects(tooltip, ring), `${name}: ${JSON.stringify({ tooltip, ring })}`).toBe(false);
+        expect(intersects(arrow, ring), `${name}: ${JSON.stringify({ arrow, ring })}`).toBe(false);
+        await page.mouse.move(1, 1);
+      }
+    });
+  }
+
+  for (const size of SIZES) {
+    test(`falls back below a control at the top of the screen, still clear of its focus ring: ${size.width} px`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await useKeyboard(page);
+      // Room to scroll any control to the top of the screen
+      await page.evaluate(() => (document.body.style.paddingBottom = '200vh'));
+      for (const [name, control, ringOf] of [
+        ['About Material', aboutMaterial(page), aboutMaterial(page)],
+        ['Show Grid:', toggle(page, 'Show Grid:'), toggle(page, 'Show Grid:')],
+        ['Dark Stela', preset(page, 'Dark Stela'), tileOf(page, 'Dark Stela')],
+        ['Custom', customTile(page), customTile(page)],
+      ] as const) {
+        await page.mouse.move(1, 1);
+        await page.keyboard.press('Escape');
+        // So its focus below is a new one, which shows its tooltip
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        // The control's ring box 4 px below the top of the screen, before its focus: no room above it
+        await ringOf.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 8));
+        expect(await ringOf.evaluate((element) => element.getBoundingClientRect().top), name).toBeCloseTo(8, 0);
+        await control.focus();
+        await expect.poll(async () => (await measureFocused(page).catch(() => null))?.place, name).toBe('bottom');
+        await expect.poll(() => page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => ['0.9', '1'].includes(getComputedStyle(t).opacity))
+        )).toBe(true);
+        const m = await measureFocused(page);
+        expect(intersects(m.tooltip, m.ring), `${name}: ${JSON.stringify(m)}`).toBe(false);
+        expect(intersects(m.arrow, m.ring), `${name}: ${JSON.stringify(m)}`).toBe(false);
+        expect(m.tooltip.right, name).toBeLessThanOrEqual(m.screen.width);
+        expect(m.tooltip.left, name).toBeGreaterThanOrEqual(0);
+      }
+    });
+  }
+
+  test('shifts a tooltip sideways to stay on screen, rather than flipping it beside its anchor: About Material at 320 px', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await useKeyboard(page);
+    await aboutMaterial(page).focus();
+    await expectShownAlone(page, 'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.');
+    const { place, tooltip, anchor } = await page.evaluate(() => {
+      const t = document.querySelector('[role="tooltip"].react-tooltip__show')!;
+      const a = document.querySelector('[data-material-hint-button] [data-hint-icon]')!.getBoundingClientRect();
+      const r = t.getBoundingClientRect();
+      return { place: t.className.match(/react-tooltip__place-(\w+)/)![1], tooltip: { left: r.left, right: r.right }, anchor: { centre: a.left + a.width / 2 } };
+    });
+    // Above, or below where there is no room above (the long hint near the top of the screen), never beside
+    expect(['top', 'bottom']).toContain(place);
+    // Not centred on its anchor: shifted to stay 5 px inside the screen
+    expect(Math.abs((tooltip.left + tooltip.right) / 2 - anchor.centre)).toBeGreaterThan(5);
+    expect(tooltip.left).toBeGreaterThanOrEqual(5 - 0.5);
+  });
+
+  /**
+   * The arrow in each of react-tooltip's four placements, in the shown tooltip: placed as react-tooltip
+   * places it (its place class, which turns it, and its inline offset: the arrow's centre on the box's
+   * edge, 3 px beyond it, as react-tooltip computes for an 8 px arrow and no border prop; along the
+   * edge, where it was shown for top and bottom, centred for left and right). The middleware gives top
+   * or bottom only: left and right are set here, so the arrow's look is known for all four. Measured
+   * with the arrow's class and again without its added classes, in one task, so nothing re-renders
+   * between; then restored
+   */
+  const ARROW_CLASSES = ['forced-colors:border-r', 'forced-colors:border-b', 'forced-colors:border-[CanvasText]'];
+  const measureArrowPlacements = (page: Page) =>
+    page.evaluate((added) => {
+      const tooltip = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')].find(
+        (t) => getComputedStyle(t).visibility === 'visible' && t.classList.contains('react-tooltip__show')
+      )!;
+      const arrow = tooltip.querySelector<HTMLElement>('.react-tooltip-arrow')!;
+      const placeClass = [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!;
+      const shownPlace = placeClass.replace('react-tooltip__place-', '');
+      const shownStyle = arrow.getAttribute('style') ?? '';
+      const shownLeft = arrow.style.left;
+      const box = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+      const STATIC: Record<string, 'bottom' | 'top' | 'right' | 'left'> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+      const measure = () => {
+        const style = getComputedStyle(arrow);
+        const side = (s: 'Top' | 'Right' | 'Bottom' | 'Left') => ({
+          width: style.getPropertyValue(`border-${s.toLowerCase()}-width`),
+          style: style.getPropertyValue(`border-${s.toLowerCase()}-style`),
+          colour: style.getPropertyValue(`border-${s.toLowerCase()}-color`),
+        });
+        // The corner where the right and bottom edges meet, from the arrow's centre, as turned
+        const m = new DOMMatrix(style.transform);
+        // (+ 0: a rounded -0 as 0)
+        const corner = { x: Math.round(m.a * 4 + m.c * 4) + 0, y: Math.round(m.b * 4 + m.d * 4) + 0 };
+        return {
+          rect: box(arrow.getBoundingClientRect()),
+          size: { width: arrow.offsetWidth, height: arrow.offsetHeight },
+          borders: { top: side('Top'), right: side('Right'), bottom: side('Bottom'), left: side('Left') },
+          corner,
+        };
+      };
+      const results = (['top', 'bottom', 'left', 'right'] as const).map((place) => {
+        const current = [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!;
+        tooltip.classList.replace(current, `react-tooltip__place-${place}`);
+        arrow.style.left = place === 'top' || place === 'bottom' ? shownLeft : '';
+        arrow.style.top = place === 'left' || place === 'right' ? `${tooltip.clientHeight / 2 - 4}px` : '';
+        arrow.style.right = '';
+        arrow.style.bottom = '';
+        arrow.style[STATIC[place]] = '-3px';
+        const withClass = measure();
+        arrow.classList.remove(...added);
+        const without = measure();
+        arrow.classList.add(...added);
+        return { place, withClass, without, tooltip: box(tooltip.getBoundingClientRect()) };
+      });
+      // Restored as shown
+      tooltip.classList.replace([...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!, placeClass);
+      arrow.setAttribute('style', shownStyle);
+      return { shownPlace, arrowClasses: [...arrow.classList], results };
+    }, ARROW_CLASSES);
+
+  /** For each placement, the arrow's outward direction and the edge of the box it points beyond */
+  const OUTWARD = {
+    top: { corner: { x: 0, y: 6 }, beyond: (a: Box, t: Box) => a.bottom - t.bottom },
+    bottom: { corner: { x: 0, y: -6 }, beyond: (a: Box, t: Box) => t.top - a.top },
+    left: { corner: { x: 6, y: 0 }, beyond: (a: Box, t: Box) => a.right - t.right },
+    right: { corner: { x: -6, y: 0 }, beyond: (a: Box, t: Box) => t.left - a.left },
+  } as const;
+
+  for (const mode of MODES) {
+    for (const size of [SIZES[0], SIZES[3]]) {
+      test(`borders the tooltips’ arrow in forced colours only, in all four placements, unchanged in size and place: ${size.width} px, ${mode.name}`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: mode.colorScheme, forcedColors: mode.forcedColors });
+        await page.setViewportSize(size);
+        await page.goto('./');
+        await useKeyboard(page);
+        const system = mode.forcedColors === 'active' ? await systemColours(page) : null;
+        for (const [name, control] of [
+          ['Show Grid: hint', toggle(page, 'Show Grid:')],
+          ['Dark Stela preset', preset(page, 'Dark Stela')],
+        ] as const) {
+          await control.focus();
+          await expect.poll(() => page.evaluate(() =>
+            [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+          ), name).toBe(true);
+          const { shownPlace, arrowClasses, results } = await measureArrowPlacements(page);
+          // Both tooltip systems: react-tooltip's arrow with the shared class
+          expect(arrowClasses, name).toEqual(expect.arrayContaining(['react-tooltip-arrow', ...ARROW_CLASSES]));
+          expect(['top', 'bottom'], name).toContain(shownPlace);
+          for (const { place, withClass, without, tooltip } of results) {
+            const label = `${name}, ${place}`;
+            const { right, bottom, top, left } = withClass.borders;
+            // No border is 0 px wide (the base styles make every border solid, 0 px wide)
+            if (system) {
+              // Its two outer edges: 1 px, solid, CanvasText; the edges inside the box none
+              for (const edge of [right, bottom]) expect(edge, label).toEqual({ width: '1px', style: 'solid', colour: system.text });
+              for (const edge of [top, left]) expect(edge.width, label).toBe('0px');
+            } else {
+              // No border added outside forced colours
+              for (const edge of [top, right, bottom, left]) expect(edge.width, label).toBe('0px');
+            }
+            // The bordered corner points away from the box, beyond its edge
+            expect(withClass.corner, label).toEqual(OUTWARD[place].corner);
+            expect(OUTWARD[place].beyond(withClass.rect, tooltip), label).toBeGreaterThan(3);
+            // The class neither resizes nor moves the arrow
+            expect(withClass.size, label).toEqual({ width: 8, height: 8 });
+            expect(withClass.size, label).toEqual(without.size);
+            expect(withClass.rect, label).toEqual(without.rect);
+          }
+        }
+      });
+    }
+  }
 });
 
 test.describe('export filenames', () => {
@@ -1769,11 +2986,18 @@ test.describe('screen-only tier guides', () => {
   test('are off by default, in the settings panel, and each stays on after a reload on its own', async ({ page }) => {
     await showNumber(page, FIVE_TIERS);
     const guidesGroup = settingsPanel(page).getByRole('group', { name: 'Viewer guides' });
-    await expect(guidesGroup.getByRole('switch')).toHaveCount(2);
+    // Corrected in UI-15 (stale since UI-10, which added the third switch, Show Tier Annotations):
+    // the group holds the three viewer-guide switches, in this order, and no other
+    const guideSwitches = guidesGroup.getByRole('switch');
+    await expect(guideSwitches).toHaveCount(3);
+    for (const [i, name] of ['Show Place Tier Guides:', 'Show Dividing Hairlines:', 'Show Tier Annotations:'].entries()) {
+      await expect(guideSwitches.nth(i)).toHaveAccessibleName(name);
+    }
     await expect(guidesGroup.getByText('Shown on screen only, not included in exports.')).toBeVisible();
     await expect(viewerCard(page).getByRole('switch')).toHaveCount(0);
     await expect(bandsSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(hairlinesSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(guideSwitches.nth(2)).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('[data-place-tier-guides], [data-tier-hairlines]')).toHaveCount(0);
 
     await bandsSwitch(page).click();
@@ -1913,23 +3137,31 @@ test.describe('screen-only tier guides', () => {
     }
   });
 
-  for (const [name, background, theme] of [
-    ['white', { r: 255, g: 255, b: 255, a: 1 }, 'light'],
-    ['the default background in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark'],
-    ['mid grey', { r: 119, g: 119, b: 119, a: 1 }, 'light'],
-    ['navy', { r: 20, g: 40, b: 90, a: 1 }, 'light'],
-    ['black', { r: 0, g: 0, b: 0, a: 1 }, 'dark'],
-    ['transparent, over the light canvas', { r: 0, g: 0, b: 0, a: 0 }, 'light'],
-    ['transparent, over the dark canvas', { r: 0, g: 0, b: 0, a: 0 }, 'dark'],
+  // Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the two transparent-background cases
+  // ("transparent, over the light canvas" and "over the dark canvas"), which set alpha 0 with the
+  // settings panel's colour picker. No control sets a translucent colour since CP4, and a saved
+  // translucent pair is not restored, so a browser cannot reach them; compositing a translucent
+  // background over the viewer's backdrop stays covered in src/utils/guideColors.test.ts. Each case
+  // now also gives the glyph colour it applies in the Custom Material dialog: one meeting 3:1
+  // against its background, so that Apply accepts it
+  for (const [name, background, theme, glyph] of [
+    ['white', { r: 255, g: 255, b: 255, a: 1 }, 'light', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['white in the dark theme', { r: 255, g: 255, b: 255, a: 1 }, 'dark', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['mid grey', { r: 119, g: 119, b: 119, a: 1 }, 'light', { hex: '#000000', css: 'rgb(0, 0, 0)' }],
+    ['navy', { r: 20, g: 40, b: 90, a: 1 }, 'light', { hex: '#FFFFFF', css: 'rgb(255, 255, 255)' }],
+    ['black', { r: 0, g: 0, b: 0, a: 1 }, 'dark', { hex: '#FFFFFF', css: 'rgb(255, 255, 255)' }],
   ] as const) {
     test(`adapt their colours to a ${name} background: hairlines at 3:1, subtle cards`, async ({ page }) => {
       await openWith(page, {
         ...BOTH_ON,
         'mayastack:theme': theme,
         'mayastack:backgroundColor': JSON.stringify(background),
-        'mayastack:glyphColor': '{"r":212,"g":175,"b":55,"a":0.8}',
+        'mayastack:glyphColor': '{"r":212,"g":175,"b":55,"a":1}',
       });
       await showNumber(page, FIVE_TIERS);
+      const svg = viewerGroup(page).locator('svg.mep-svg');
+      await expect(svg.locator('rect').first()).toHaveAttribute('fill', `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`);
+      await page.mouse.move(0, 0); // no card hovered
       const colours = (locator: ReturnType<typeof bands>) =>
         locator.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
       const lineColours = await colours(hairlines(page));
@@ -1946,10 +3178,13 @@ test.describe('screen-only tier guides', () => {
       expect(contrast(card, shown)).toBeGreaterThanOrEqual(1.24);
       expect(contrast(card, shown)).toBeLessThan(1.27);
 
-      // The glyph colour plays no part
-      await page.evaluate(() => localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}'));
-      await page.reload();
-      await showNumber(page, FIVE_TIERS);
+      // The glyph colour plays no part: changed alone in the Custom Material dialog, the background
+      // kept exactly
+      await expect(svg).toHaveAttribute('style', /color: rgb\(212, 175, 55\)/);
+      await applyCustomColours(page, [['Glyph colour', glyph.hex]]);
+      await expect(svg).toHaveAttribute('style', `color: ${glyph.css};`);
+      await expect(svg.locator('rect').first()).toHaveAttribute('fill', `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`);
+      await page.mouse.move(0, 0);
       expect(await colours(hairlines(page))).toEqual(lineColours);
       expect(await colours(bands(page))).toEqual(cardColours);
     });
@@ -1979,9 +3214,9 @@ test.describe('screen-only tier guides', () => {
     expect(styles).toEqual({
       svgPosition: 'relative',
       rectFill: 'rgba(0, 0, 0, 0)',
-      rectAttribute: 'rgba(255, 255, 255, 1)',
+      rectAttribute: 'rgba(250, 248, 245, 1)',
       layer: 'rgba(0, 0, 0, 0)',
-      paper: 'rgb(255, 255, 255)',
+      paper: 'rgb(250, 248, 245)',
     });
 
     // Without the cards, the SVG is not lifted, and its background stays transparent over the paper
@@ -1994,7 +3229,7 @@ test.describe('screen-only tier guides', () => {
         getComputedStyle(viewer.querySelector('[data-numeral-paper]')!).backgroundColor,
       ];
     });
-    expect(plain).toEqual(['static', 'rgba(0, 0, 0, 0)', 'rgb(255, 255, 255)']);
+    expect(plain).toEqual(['static', 'rgba(0, 0, 0, 0)', 'rgb(250, 248, 245)']);
   });
 
   // The screen-only rule keys on the SVG's first child: with the grid on, that must still be the
@@ -2004,7 +3239,9 @@ test.describe('screen-only tier guides', () => {
     await openWith(page, {
       ...BOTH_ON,
       'mayastack:showGrid': 'true',
+      // A complete pair: the default glyph colour, as before pairs were saved together
       'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
+      'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
     });
     const viewer = await showNumber(page, FIVE_TIERS);
     await page.mouse.move(0, 0); // no card hovered
@@ -2133,16 +3370,24 @@ test.describe('screen-only tier guides', () => {
   });
 
   // The cards are behind the SVG, so the glyphs are drawn over them exactly as over the
-  // background: an opaque glyph keeps its colour, and a translucent one shows the card through it
-  for (const alpha of [1, 0.5]) {
+  // background: an opaque glyph keeps its colour, and a translucent one shows the card through it.
+  // Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the alpha 0.5 case, which set the glyph's
+  // alpha with the settings panel's colour picker; no control sets a translucent colour since CP4,
+  // and a saved translucent pair is not restored, so a browser cannot reach it. Painting a colour
+  // over another by its alpha stays covered in src/utils/guideColors.test.ts
+  for (const alpha of [1]) {
     test(`leave glyphs with an alpha of ${alpha} drawn over the cards, unchanged`, async ({ page }) => {
       const glyph = { r: 180, g: 40, b: 20 };
       const background = { r: 240, g: 230, b: 200 };
       await openWith(page, {
-        'mayastack:glyphColor': JSON.stringify({ ...glyph, a: alpha }),
+        'mayastack:glyphColor': JSON.stringify({ ...glyph, a: 1 }),
         'mayastack:backgroundColor': JSON.stringify({ ...background, a: 1 }),
       });
       const viewer = await showNumber(page, FIVE_TIERS);
+      await expect(viewer.locator('svg.mep-svg')).toHaveAttribute(
+        'style',
+        `color: ${alpha === 1 ? `rgb(${glyph.r}, ${glyph.g}, ${glyph.b})` : `rgba(${glyph.r}, ${glyph.g}, ${glyph.b}, ${alpha})`};`
+      );
       await page.mouse.move(0, 0); // no card hovered
 
       /** The colour of each point, from a screenshot of the numeral, measured where it is now */
@@ -2370,7 +3615,8 @@ test.describe('screen-only tier guides', () => {
     // 1 × 20³: 4 tiers, 350 × 320 units; at 150%, 525 × 480 px, which with both paddings fits
     // the 1440 × 900 stage (686 × 620 px), centred, away from its inset shadow and the Export trigger
     const FOUR_TIERS = '8000';
-    const TRANSLUCENT = { r: 20, g: 40, b: 90, a: 0.35 };
+    // Changed in UI-15 S5b CP4: opaque (it was translucent, alpha 0.35, set with the colour picker)
+    const NAVY = { r: 20, g: 40, b: 90, a: 1 };
 
     /** The paper's and the zoom wrapper's boxes on screen, in CSS px */
     /** Once any zoom animation has ended: the final layout */
@@ -2525,14 +3771,26 @@ test.describe('screen-only tier guides', () => {
 
         for (const theme of themes) {
           test(`paints the background once across the padding and the SVG, with no seam, at 150% zoom, guides off and on (${theme})`, async ({ page }) => {
-            for (const [name, background] of [['translucent', TRANSLUCENT], ['opaque white', { r: 255, g: 255, b: 255, a: 1 }]] as const) {
+            // Pixel-by-pixel samplings at up to 200% display scaling: near the default 30 s when
+            // tests run in parallel. Changed in UI-15 S5b CP4 (not yet run: CP5). Retired: the
+            // translucent background case, which set its alpha with the settings panel's colour
+            // picker; no control sets a translucent colour since CP4, and a saved translucent pair is
+            // not restored, so a browser cannot reach it (and a second paint of an opaque colour
+            // looks the same). The seam check stays, on the opaque background
+            test.slow();
+            for (const [name, background] of [['opaque white', { r: 255, g: 255, b: 255, a: 1 }]] as const) {
               await openWith(page, {
                 'mayastack:theme': theme,
                 'mayastack:backgroundColor': JSON.stringify(background),
+                'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
                 'mayastack:showPlaceTierGuides': 'false',
                 'mayastack:showTierHairlines': 'false',
               });
               const viewer = await showNumber(page, FOUR_TIERS);
+              await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute(
+                'fill',
+                `rgba(${background.r}, ${background.g}, ${background.b}, ${background.a})`
+              );
               for (let i = 0; i < 2; i++) await page.getByRole('button', { name: 'Zoom in' }).click(); // 125%, 150%
               await expect(zoomLevel(page)).toHaveText('150%');
               await viewer.scrollIntoViewIfNeeded();
@@ -2559,9 +3817,16 @@ test.describe('screen-only tier guides', () => {
       });
     }
 
-    test('exports neither the paper nor its padding, with the SVG’s own translucent background and size unchanged', async ({ page }) => {
-      await openWith(page, { 'mayastack:backgroundColor': JSON.stringify(TRANSLUCENT) });
-      await showNumber(page, FOUR_TIERS);
+    // Changed in UI-15 S5b CP4 (not yet run: CP5): an opaque background, saved and restored, in place
+    // of a translucent one set with the settings panel's colour picker ("… with the SVG’s own
+    // translucent background and size unchanged"), which no control can set since CP4
+    test('exports neither the paper nor its padding, with the SVG’s own background and size unchanged', async ({ page }) => {
+      await openWith(page, {
+        'mayastack:backgroundColor': JSON.stringify(NAVY),
+        'mayastack:glyphColor': '{"r":0,"g":0,"b":0,"a":1}',
+      });
+      const viewer = await showNumber(page, FOUR_TIERS);
+      await expect(viewer.locator('svg.mep-svg rect').first()).toHaveAttribute('fill', 'rgba(20, 40, 90, 1)');
       const svgBefore = await exportFile(page, 'svg');
       const pngBefore = await exportFile(page, 'png');
       await page.getByRole('button', { name: '📦 Export' }).click(); // close the menu
@@ -2579,9 +3844,9 @@ test.describe('screen-only tier guides', () => {
       // The SVG's background rectangle keeps its fill in the file; no paper, padding or edge
       const svg = svgAfter.data.toString('utf-8');
       expect(svg).toMatch(/^<svg[^>]* width="350" height="320"/);
-      expect(svg).toMatch(/<rect x="0" y="0" width="100%" height="100%" fill="rgba\(20, 40, 90, 0\.35\)"/);
+      expect(svg).toMatch(/<rect x="0" y="0" width="100%" height="100%" fill="rgba\(20, 40, 90, 1\)"/);
       expect(svg).not.toMatch(/numeral-paper|ring-|shadow|padding/);
-      // The PNG is the numeral alone, at its own size, its corner the translucent background
+      // The PNG is the numeral alone, at its own size, its corner the background
       expect(pngSize(pngAfter.data)).toEqual({ width: 350, height: 320 });
       const corner = await page.evaluate(async (data) => {
         const image = new Image();
@@ -2594,8 +3859,8 @@ test.describe('screen-only tier guides', () => {
         const [r, g, b, a] = context.getImageData(1, 1, 1, 1).data;
         return { r, g, b, a };
       }, pngAfter.data.toString('base64'));
-      expect(Math.abs(corner.a - Math.round(0.35 * 255))).toBeLessThanOrEqual(1);
-      for (const c of ['r', 'g', 'b'] as const) expect(Math.abs(corner[c] - TRANSLUCENT[c])).toBeLessThanOrEqual(3);
+      expect(corner.a).toBe(255);
+      for (const c of ['r', 'g', 'b'] as const) expect(Math.abs(corner[c] - NAVY[c])).toBeLessThanOrEqual(3);
     });
   });
 });
@@ -3950,7 +5215,10 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
       };
     });
 
-  test('adds the bleed before the paper’s ring and shadow, keeping both, only while the gutters are shown, and moves nothing', async ({ page }) => {
+  // Changed deliberately in UI-15, Part B: at rest the bleed replaces the paper's ring and shadow,
+  // which the numeral group then carries around the gutters and the paper (see the group frame's
+  // tests below, which also check the paper's frame while a zoom animates)
+  test('adds the bleed in place of the paper’s ring and shadow, only while the gutters are shown, and moves nothing', async ({ page }) => {
     const viewer = await showAnnotated(page, 1600);
     const annotationSwitch = page.getByRole('switch', { name: 'Show Tier Annotations:' });
 
@@ -3973,9 +5241,9 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
       await frames(page);
       const shown = await paperState(page);
       expect(shown.fits, level).toBe(fits);
-      // The gutters' own colour on both sides, then exactly the shadows the paper has without it
+      // The gutters' own colour on both sides, and nothing else: the group carries the frame
       const colour = shown.gutterColour!;
-      expect(shown.boxShadow, level).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px, ${plain}`);
+      expect(shown.boxShadow, level).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
       // A box-shadow is no layout: the same boxes and scroll geometry without the bleed
       await setBleed(page, false);
       await frames(page);
@@ -3992,6 +5260,289 @@ test.describe('paper side bleed under the annotation gutters (UI-13)', () => {
     const narrow = await paperState(page);
     expect(narrow.rects[1]).toEqual([0, 0, 0, 0]);
     expect(narrow.boxShadow).toBe(plain);
+  });
+});
+
+/*
+ * UI-15, Part B: the viewer's frame around the whole numeral group. While the annotation gutters
+ * are shown, their opaque backgrounds lay over the paper's sides, so the paper's own ring and
+ * shadow framed the paper's top and bottom only. The group (gutters and paper) now carries the
+ * ring and `shadow-sm`, at rest; the paper keeps only its bleed. While a zoom animates, the group
+ * (never animated) shows no frame and the paper its own, drawn moving with it. Below 31rem, and
+ * without annotations, the paper's own frame is as it always was. Checked on computed styles and,
+ * for the frame's continuity around the gutters, on rendered pixels.
+ */
+test.describe('numeral group frame around the annotation gutters (UI-15, Part B)', () => {
+  /** Chooses the 15th of the calendar's month in Date mode and waits for its numeral */
+  async function showDate(page: Page) {
+    await page.getByRole('radio', { name: 'Date' }).check();
+    await page.getByLabel('Date input').click();
+    await page.getByRole('gridcell', { name: /^Choose .* 15th, \d{4}$/ }).first().click();
+    await expect(page.getByRole('img', { name: /^Mayan numerals for day 15/ })).toBeVisible();
+  }
+
+  async function showAnnotated(page: Page, width: number, mode: 'number' | 'date' = 'number') {
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(() => localStorage.setItem('mayastack:showTierAnnotations', 'true'));
+    await page.reload();
+    if (mode === 'number') await showNumber(page, '3047620');
+    else await showDate(page);
+    const viewer = page.getByRole('group', { name: 'Numeral viewer' });
+    await viewer.scrollIntoViewIfNeeded();
+    await expect(page.locator('[data-numeral-annotations]')).toHaveCount(2);
+    return viewer;
+  }
+
+  const annotationSwitch = (page: Page) => page.getByRole('switch', { name: 'Show Tier Annotations:' });
+
+  const frames = (page: Page) =>
+    page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  /** The group's and the paper's computed frames, every box involved, and the scroll geometry */
+  const frameState = (page: Page) =>
+    page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('[data-numeral-stage]')!;
+      const group = document.querySelector<HTMLElement>('[data-numeral-group]')!;
+      const paper = document.querySelector<HTMLElement>('[data-numeral-paper]')!;
+      const rect = (el: Element | null) => {
+        if (!el) return null;
+        const b = el.getBoundingClientRect();
+        return [b.left, b.top, b.width, b.height];
+      };
+      const start = document.querySelector('[data-numeral-annotations="start"]');
+      const end = document.querySelector('[data-numeral-annotations="end"]');
+      return {
+        zooming: stage.hasAttribute('data-zooming'),
+        group: getComputedStyle(group).boxShadow,
+        paper: getComputedStyle(paper).boxShadow,
+        gutterColour: start ? getComputedStyle(start).backgroundColor : null,
+        displays: [start, end].map((g) => (g ? getComputedStyle(g).display : null)),
+        rects: {
+          group: rect(group),
+          paper: rect(paper),
+          image: rect(document.querySelector('[data-numeral-image]')),
+          start: rect(start),
+          end: rect(end),
+          content: rect(document.querySelector('[data-numeral-stage-content]')),
+        },
+        scroll: [stage.scrollWidth, stage.scrollHeight, stage.clientWidth, stage.clientHeight, stage.scrollLeft, stage.scrollTop],
+        fits: stage.scrollWidth <= stage.clientWidth,
+      };
+    });
+
+  /**
+   * How far the pixels just outside each of the group's drawn edges depart from the stage's
+   * `canvas`, as rendered: for every position along an edge (its corners excepted, and only the
+   * part inside the stage's visible area), the larger departure (largest channel difference, 0 to
+   * 255) of the two device-pixel lines wholly outside the group's box, where its ring lies; then
+   * the smallest of these along the edge. A frame continuous along the whole edge departs
+   * everywhere; one missing anywhere along it (e.g. beside the gutters) departs nowhere there.
+   */
+  async function edgeDepartures(page: Page) {
+    const { box, view, canvas } = await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('[data-numeral-stage]')!;
+      const g = document.querySelector('[data-numeral-group]')!.getBoundingClientRect();
+      const s = stage.getBoundingClientRect();
+      const left = s.left + stage.clientLeft;
+      const top = s.top + stage.clientTop;
+      return {
+        box: { left: g.left, top: g.top, right: g.right, bottom: g.bottom },
+        view: { left, top, right: left + stage.clientWidth, bottom: top + stage.clientHeight },
+        canvas: getComputedStyle(stage).backgroundColor.match(/[\d.]+/g)!.slice(0, 3).map(Number),
+      };
+    });
+    const clip = { x: Math.floor(view.left), y: Math.floor(view.top) };
+    const png = await page.screenshot({
+      clip: { ...clip, width: Math.ceil(view.right) - clip.x, height: Math.ceil(view.bottom) - clip.y },
+    });
+    return page.evaluate(
+      async ({ data, canvas, box, view, clip }) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const c = document.createElement('canvas');
+        [c.width, c.height] = [image.width, image.height];
+        const context = c.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, image.width, image.height).data;
+        const departure = (x: number, y: number) => {
+          if (x < 0 || y < 0 || x >= image.width || y >= image.height) return -1;
+          const k = 4 * (y * image.width + x);
+          return Math.max(...[0, 1, 2].map((ch) => Math.abs(pixels[k + ch] - canvas[ch])));
+        };
+        // In the screenshot's pixels (device scale 1); the lines wholly outside the box
+        const L = box.left - clip.x, R = box.right - clip.x, T = box.top - clip.y, B = box.bottom - clip.y;
+        const outside = { left: Math.floor(L - 1), right: Math.ceil(R), top: Math.floor(T - 1), bottom: Math.ceil(B) };
+        // Along each edge, within the stage's visible area, 4 px clear of the corners
+        const across = [Math.ceil(Math.max(L, view.left - clip.x)) + 4, Math.floor(Math.min(R, view.right - clip.x)) - 4];
+        const down = [Math.ceil(Math.max(T, view.top - clip.y)) + 4, Math.floor(Math.min(B, view.bottom - clip.y)) - 4];
+        const along = (from: number, to: number, at: (i: number) => number) => {
+          let least = Infinity;
+          for (let i = from; i <= to; i++) least = Math.min(least, at(i));
+          return from <= to ? least : null;
+        };
+        return {
+          left: along(down[0], down[1], (y) => Math.max(departure(outside.left, y), departure(outside.left - 1, y))),
+          right: along(down[0], down[1], (y) => Math.max(departure(outside.right, y), departure(outside.right + 1, y))),
+          top: along(across[0], across[1], (x) => Math.max(departure(x, outside.top), departure(x, outside.top - 1))),
+          bottom: along(across[0], across[1], (x) => Math.max(departure(x, outside.bottom), departure(x, outside.bottom + 1))),
+        };
+      },
+      { data: png.toString('base64'), canvas, box, view, clip }
+    );
+  }
+
+  /** Every pixel just outside the edge departs at least this far from `canvas`: the ring is there */
+  const FRAMED = 8;
+
+  /** Hides the group's frame in the page only, to compare the layout with and without it */
+  const withoutGroupFrame = (page: Page) =>
+    page.addStyleTag({ content: '[data-numeral-group] { box-shadow: none !important; }' });
+
+  for (const mode of ['number', 'date'] as const) {
+    test(`frames the whole group, gutters included, with the paper's own frame dropped, at 100% (${mode})`, async ({ page }) => {
+      // The paper's frame without annotations, for comparison: ring (1 px, no blur) and `shadow-sm`
+      await showAnnotated(page, 1280, mode);
+      await annotationSwitch(page).click();
+      await expect(page.locator('[data-numeral-annotations]')).toHaveCount(0);
+      const plain = await frameState(page);
+      expect(plain.group).toBe('none');
+      expect(plain.paper).toMatch(/ 0px 0px 0px 1px/);
+      expect(plain.paper).toMatch(/ 0px 1px 3px 0px/);
+      expect(plain.paper).toMatch(/ 0px 1px 2px -1px/);
+      await annotationSwitch(page).click();
+      await expect(page.locator('[data-numeral-annotations]')).toHaveCount(2);
+      await frames(page);
+
+      const s = await frameState(page);
+      expect(s.fits).toBe(true);
+      expect(s.zooming).toBe(false);
+      // Both gutters shown, also Date mode's empty end gutter
+      expect(s.displays).toEqual(['flex', 'flex']);
+      // The group has exactly the paper's former frame; the paper only its bleed
+      expect(s.group).toBe(plain.paper);
+      const colour = s.gutterColour!;
+      expect(s.paper).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
+      // The group's box is the gutters' and the paper's together: start gutter, paper, end gutter
+      const [gl, gt, gw, gh] = s.rects.group!;
+      const [pl, pt, pw, ph] = s.rects.paper!;
+      const [sl, , sw] = s.rects.start!;
+      const [el, , ew] = s.rects.end!;
+      expect(Math.abs(sl - gl)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(el + ew - (gl + gw))).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(sl + sw - pl)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pl + pw - el)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pt - gt)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(pt + ph - (gt + gh))).toBeLessThanOrEqual(0.5);
+
+      // Drawn, continuous along all four edges, beside and above the gutters too
+      const edges = await edgeDepartures(page);
+      for (const side of ['left', 'right', 'top', 'bottom'] as const) {
+        expect(edges[side], `${side}: ${JSON.stringify(edges)}`).toBeGreaterThan(FRAMED);
+      }
+
+      // A box-shadow is no layout: the same boxes and scroll geometry without the group's frame
+      await withoutGroupFrame(page);
+      await frames(page);
+      const bare = await frameState(page);
+      expect(bare.group).toBe('none');
+      expect(bare.rects).toEqual(s.rects);
+      expect(bare.scroll).toEqual(s.scroll);
+      // ...and then, the sides beside the gutters are unframed: what the group's frame adds
+      const bareEdges = await edgeDepartures(page);
+      expect(bareEdges.left, JSON.stringify(bareEdges)).toBeLessThanOrEqual(FRAMED);
+      expect(bareEdges.right, JSON.stringify(bareEdges)).toBeLessThanOrEqual(FRAMED);
+    });
+  }
+
+  test('keeps the group frame at 200%, overflowing sideways, with the top edge drawn across the visible stage', async ({ page }) => {
+    const viewer = await showAnnotated(page, 1280);
+    for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+    await expect(zoomLevel(page)).toHaveText(/^200%/);
+    await settleZoom(page);
+    await viewer.evaluate((el) => el.scrollTo({ left: Math.round((el.scrollWidth - el.clientWidth) / 2), top: 0, behavior: 'instant' }));
+    await frames(page);
+
+    const s = await frameState(page);
+    expect(s.fits).toBe(false);
+    expect(s.zooming).toBe(false);
+    expect(s.group).toMatch(/ 0px 0px 0px 1px/);
+    expect(s.group).toMatch(/ 0px 1px 3px 0px/);
+    const colour = s.gutterColour!;
+    expect(s.paper).toBe(`${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`);
+    // The top edge, across everything visible: above both gutters and the paper
+    const edges = await edgeDepartures(page);
+    expect(edges.top, JSON.stringify(edges)).toBeGreaterThan(FRAMED);
+
+    await withoutGroupFrame(page);
+    await frames(page);
+    const bare = await frameState(page);
+    expect(bare.rects).toEqual(s.rects);
+    expect(bare.scroll).toEqual(s.scroll);
+  });
+
+  test('hides the group frame while a zoom animates, the paper showing its own, and restores it once settled', async ({ page }) => {
+    await showAnnotated(page, 1600);
+    const settled = await frameState(page);
+    const colour = settled.gutterColour!;
+    const bleed = `${colour} -8px 0px 0px 0px, ${colour} 8px 0px 0px 0px`;
+
+    for (const [button, level] of [['Zoom in', '125%'], ['Zoom in', '150%'], ['Zoom out', '125%']] as const) {
+      await page.getByRole('button', { name: button }).click();
+      // Paused part-way (the paper's and both gutters' animations), so the state is the animation's
+      const animations = await page.evaluate(() => {
+        const all = ['[data-numeral-paper]', '[data-numeral-annotations="start"]', '[data-numeral-annotations="end"]'].flatMap((s) =>
+          document.querySelector(s)!.getAnimations()
+        );
+        for (const a of all) {
+          a.pause();
+          a.currentTime = 100;
+        }
+        return all.length;
+      });
+      expect(animations, `${level}: animated`).toBe(3);
+      await frames(page);
+      const during = await frameState(page);
+      expect(during.zooming, level).toBe(true);
+      expect(during.group, level).toBe('none');
+      // The bleed, then the paper's own ring and shadow, as before UI-15, Part B
+      expect(during.paper, level).toBe(`${bleed}, ${settled.group}`);
+
+      await page.evaluate(() => document.querySelector('[data-numeral-paper]')!.getAnimations().forEach((a) => a.finish()));
+      await settleZoom(page);
+      await expect(zoomLevel(page)).toHaveText(new RegExp(`^${level}`));
+      await frames(page);
+      const after = await frameState(page);
+      expect(after.zooming, level).toBe(false);
+      expect(after.group, level).toBe(settled.group);
+      expect(after.paper, level).toBe(bleed);
+    }
+  });
+
+  test('frames only the paper, as always, below 31rem and without annotations', async ({ page }) => {
+    await showAnnotated(page, 1280);
+    const framed = await frameState(page);
+
+    // Below 31rem the gutters are hidden although the annotations are on
+    await page.setViewportSize({ width: 540, height: 900 });
+    await frames(page);
+    const narrow = await frameState(page);
+    expect(narrow.displays).toEqual(['none', 'none']);
+    expect(narrow.group).toBe('none');
+    expect(narrow.paper).toBe(framed.group);
+
+    // Without annotations, at either width
+    for (const width of [540, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 540) {
+        await annotationSwitch(page).click();
+        await expect(page.locator('[data-numeral-annotations]')).toHaveCount(0);
+      }
+      await frames(page);
+      const plain = await frameState(page);
+      expect(plain.group, `${width}px`).toBe('none');
+      expect(plain.paper, `${width}px`).toBe(framed.group);
+    }
   });
 });
 
@@ -4068,7 +5619,9 @@ test.describe('annotation label contrast', () => {
           ({ theme, paper }) => {
             localStorage.setItem('mayastack:theme', theme);
             localStorage.setItem('mayastack:showTierAnnotations', 'true');
+            // A complete, opaque pair: the labels take their colours from the paper alone
             localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ ...paper, a: 1 }));
+            localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
           },
           { theme, paper }
         );
@@ -4146,7 +5699,9 @@ test.describe('annotation label contrast', () => {
       await page.evaluate((theme) => {
         localStorage.setItem('mayastack:theme', theme);
         localStorage.setItem('mayastack:showTierAnnotations', 'true');
+        // No saved colours: the default paper, Limestone
         localStorage.removeItem('mayastack:backgroundColor');
+        localStorage.removeItem('mayastack:glyphColor');
       }, theme);
       await page.reload();
       await showNumber(page, FIVE_TIERS);
@@ -4156,8 +5711,130 @@ test.describe('annotation label contrast', () => {
         )
       );
     }
-    // The default white paper takes the light theme's tokens in the dark theme too
+    // The default Limestone paper takes the light theme's tokens in the dark theme too
     expect(inks.light).toEqual([PREFERRED_INKS.light['fg-subtle'], PREFERRED_INKS.light['accent-fg']]);
     expect(inks.dark).toEqual(inks.light);
+  });
+});
+
+// UI-15 S5b, CP3c refinements (2026-11-30). Not yet run: browser verification is pending CP5
+test.describe('Custom Material dialog preview layout (UI-15 S5b, CP3c refinements)', () => {
+  const VIEWPORTS = [
+    { width: 320, height: 568 },
+    { width: 360, height: 640 },
+    { width: 375, height: 667 },
+    { width: 390, height: 844 },
+    { width: 1280, height: 800 },
+    { width: 1280, height: 600 },
+  ];
+
+  for (const viewport of VIEWPORTS) {
+    test(`fits the whole numeral without scrolling, with Random colours clear of it, at ${viewport.width} × ${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('./');
+      await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+      const dialog = page.getByRole('dialog');
+      const preview = dialog.getByRole('group', { name: 'Preview' });
+      await expect(preview).toBeVisible();
+      const random = dialog.getByRole('button', { name: 'Random colours' });
+      await expect(random).toBeVisible();
+
+      const layout = await preview.evaluate((group) => {
+        const box = (el: Element) => {
+          const r = el.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+        };
+        const svg = group.querySelector('svg.mep-svg')!;
+        const glyphs = [...svg.querySelectorAll('g[data-digit-index]')].map(box);
+        const button = group.parentElement!.querySelector('button[aria-label="Random colours"]')!;
+        return {
+          group: box(group),
+          scroll: { width: group.scrollWidth, height: group.scrollHeight, clientWidth: group.clientWidth, clientHeight: group.clientHeight },
+          svg: box(svg),
+          svgAttributes: [svg.getAttribute('width'), svg.getAttribute('height'), svg.getAttribute('viewBox')],
+          glyphs: {
+            count: glyphs.length,
+            left: Math.min(...glyphs.map((g) => g.left)),
+            top: Math.min(...glyphs.map((g) => g.top)),
+            right: Math.max(...glyphs.map((g) => g.right)),
+            bottom: Math.max(...glyphs.map((g) => g.bottom)),
+          },
+          button: box(button),
+        };
+      });
+
+      // No scrolling either way: the numeral is scaled to fit, not clipped
+      expect(layout.scroll.width).toBeLessThanOrEqual(layout.scroll.clientWidth);
+      expect(layout.scroll.height).toBeLessThanOrEqual(layout.scroll.clientHeight);
+      // The SVG itself is unchanged, and shown whole, inside the preview, in its own proportions
+      expect(layout.svgAttributes).toEqual(['350', '240', '0 0 350 240']);
+      expect(layout.svg.left).toBeGreaterThanOrEqual(layout.group.left - 0.5);
+      expect(layout.svg.right).toBeLessThanOrEqual(layout.group.right + 0.5);
+      expect(layout.svg.top).toBeGreaterThanOrEqual(layout.group.top - 0.5);
+      expect(layout.svg.bottom).toBeLessThanOrEqual(layout.group.bottom + 0.5);
+      expect(layout.svg.width / layout.svg.height).toBeCloseTo(350 / 240, 2);
+      // At 100% wherever the preview has room for 350 × 240
+      if (viewport.height >= 800 && viewport.width >= 390) {
+        expect(layout.svg.width).toBeCloseTo(350, 0);
+        expect(layout.svg.height).toBeCloseTo(240, 0);
+      }
+      // All three stacks visible
+      expect(layout.glyphs.count).toBe(3);
+      expect(layout.glyphs.top).toBeGreaterThanOrEqual(layout.group.top - 0.5);
+      expect(layout.glyphs.bottom).toBeLessThanOrEqual(layout.group.bottom + 0.5);
+
+      // Random colours: 36 px, 8 px in from the preview's lower-right corner, inside it
+      expect(layout.button.width).toBeCloseTo(36, 0);
+      expect(layout.button.height).toBeCloseTo(36, 0);
+      expect(layout.button.right).toBeCloseTo(layout.group.right - 8, 0);
+      expect(layout.button.bottom).toBeCloseTo(layout.group.bottom - 8, 0);
+      // Clear of every glyph
+      const overlaps =
+        layout.button.left < layout.glyphs.right &&
+        layout.button.right > layout.glyphs.left &&
+        layout.button.top < layout.glyphs.bottom &&
+        layout.button.bottom > layout.glyphs.top;
+      expect(overlaps).toBe(false);
+      expect(layout.button.left - layout.glyphs.right).toBeGreaterThan(40);
+
+      // Operable from the keyboard: after the preview in Tab order, its press announced once
+      await preview.focus();
+      await page.keyboard.press('Tab');
+      await expect(random).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(dialog.locator('[data-random-announcement]')).toHaveText(/^Random colours: glyph #[0-9A-F]{6}, background #[0-9A-F]{6}\.$/);
+      await expect(dialog).toBeVisible();
+    });
+  }
+
+  test('opens the adjustment hint from its label and icon, never the switch itself; keyboard focus still opens it', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('./');
+    await page.getByRole('group', { name: 'Stela Material & Glyph Settings' }).locator('[data-material-tile="custom"]').click();
+    const dialog = page.getByRole('dialog');
+    const toggle = dialog.getByRole('switch', { name: 'Adjust to meet contrast' });
+    const hint = dialog.getByRole('tooltip');
+    const HINT = 'When enabled, colours chosen outside the valid contrast area are automatically adjusted to a nearby colour that meets the 3:1 contrast minimum.';
+    await expect(toggle).toBeFocused();
+    await expect(hint).toHaveCount(0);
+
+    await toggle.hover();
+    await page.waitForTimeout(200);
+    await expect(hint).toHaveCount(0);
+    await dialog.getByText('Adjust to meet contrast', { exact: true }).hover();
+    await expect(hint).toHaveText(HINT);
+    await toggle.hover();
+    await expect(hint).toHaveCount(0);
+    await toggle.locator('xpath=..').locator('[data-hint-icon]').hover();
+    await expect(hint).toHaveText(HINT);
+
+    await page.mouse.move(0, 0);
+    await expect(hint).toHaveCount(0);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await expect(hint).toHaveText(HINT);
   });
 });

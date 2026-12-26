@@ -339,14 +339,33 @@ const GUTTERS_SHOWN_NO_INLINE_PADDING = '@min-[31rem]:px-0';
  * The paper's side bleed (UI-13): while there are annotation gutters, the paper is marked
  * `data-numeral-gutter-bleed` and given the gutters' colour in this custom property. A rule in
  * `src/index.css`, under the same container query that shows the gutters (31rem), then paints two
- * horizontal offset shadows of that colour, 8 px beside each of the paper's sides, before its ring
- * and `shadow-sm`, which stay. They lie under the opaque gutters, so they are never seen, but they
- * move and scale with the paper: where the paper's edge and a gutter's meet on a fraction of a
- * device pixel (while a zoom animates, or at rest at fractional display scaling), each is
- * antialiased on its own, and without the bleed the paper's dark ring and the stage's backdrop
- * showed through the seam. A box-shadow changes no layout box and no scrollable area.
+ * horizontal offset shadows of that colour, 8 px beside each of the paper's sides. They lie under
+ * the opaque gutters, so they are never seen, but they move and scale with the paper: where the
+ * paper's edge and a gutter's meet on a fraction of a device pixel (while a zoom animates, or at
+ * rest at fractional display scaling), each is antialiased on its own, and without the bleed the
+ * paper's dark ring and the stage's backdrop showed through the seam. At rest the same rule drops
+ * the paper's ring and `shadow-sm`, since the group then carries the frame (GROUP_FRAME); while a
+ * zoom animates (the stage has `data-zooming`) it keeps them after the bleed, as the paper's own
+ * frame. A box-shadow changes no layout box and no scrollable area.
  */
 const GUTTER_BLEED_PROPERTY = '--numeral-gutter-bleed';
+
+/**
+ * The group's frame (UI-15, Part B): while the annotation gutters are shown, the group's thin ring
+ * and `shadow-sm` surround the gutters and the paper as one sheet, where the paper's own frame
+ * would be overlapped at its sides by the opaque gutters. Under the gutters' own container query
+ * (31rem, see AnnotationGutter), and only while no zoom animates (`not-in-data-[zooming]`): the
+ * group is never animated, and its box takes the final size at once, so while the paper and the
+ * gutters are drawn moving to theirs, the paper shows its own frame instead (GUTTER_BLEED_PROPERTY).
+ * The two never show together. Stacked variants, so that both conditions are one rule inside the
+ * container query: separate `in-data-[zooming]:` overrides would be emitted before the container
+ * query's rules with the same specificity, and lose to them. The ring lies outside the group's box;
+ * where the group fills the stage content sideways (the layout overflows), the stage content's
+ * clipping hides its sides, and the stage's own border is then the frame's edge there. Screen
+ * only: never part of the SVG. Written out in full for Tailwind to find it.
+ */
+const GROUP_FRAME =
+  '@min-[31rem]:not-in-data-[zooming]:shadow-sm @min-[31rem]:not-in-data-[zooming]:ring-1 @min-[31rem]:not-in-data-[zooming]:ring-line';
 
 /**
  * The annotation gutters' colour, as AnnotationGutter paints it: the paper's as shown
@@ -464,7 +483,8 @@ const AnnotationGutter: React.FC<{
  * large as the paper and its padding, and clipping only what is drawn outside it), which
  * contains the paper (`data-numeral-paper`: the visible surface, with the numeral's background,
  * a fixed 12 px padding that does not zoom, none at its sides while annotation gutters are shown
- * (GUTTERS_SHOWN_NO_INLINE_PADDING), and a screen-only edge and shadow), which contains
+ * (GUTTERS_SHOWN_NO_INLINE_PADDING), and a screen-only edge and shadow, which the group carries
+ * instead while the gutters are shown and no zoom animates (GROUP_FRAME)), which contains
  * the numeral image (`data-numeral-image`: the zoom wrapper, with `role="img"` and the label):
  * the underlay, the numeral's SVG and the overlay, in that order. The SVG (`svg.mep-svg`) is
  * deliberately given no attribute here: its markup is what is exported. The paper is centred both
@@ -783,14 +803,15 @@ const NumeralViewport: React.FC<NumeralViewportProps> = ({
             so the gutters reach the stage's edges. It is as wide as
             the paper and its annotation gutters, if any, which are its first and last items:
             as conditional siblings they leave the paper's place in the group, and so its
-            identity, unchanged. */}
+            identity, unchanged. While the gutters are shown and no zoom animates, the group
+            carries the frame around them and the paper (GROUP_FRAME). */}
         <div
           data-numeral-stage-content
           className={`flex w-max min-w-full min-h-full p-4${
             hasAnnotations ? ` ${GUTTERS_SHOWN_NO_INLINE_PADDING}` : ''
           } overflow-clip`}
         >
-          <div data-numeral-group className="m-auto flex shrink-0">
+          <div data-numeral-group className={`m-auto flex shrink-0${hasAnnotations ? ` ${GROUP_FRAME}` : ''}`}>
             {gutterHeight !== null && (
               <AnnotationGutter
                 side="start"
@@ -810,7 +831,8 @@ const NumeralViewport: React.FC<NumeralViewportProps> = ({
                 never shrunk. Its padding does not zoom, and is never exported. While annotation
                 gutters are shown, it has no horizontal padding (GUTTERS_SHOWN_NO_INLINE_PADDING):
                 the gutters beside it take that place, and it bleeds the gutters' colour under them
-                (GUTTER_BLEED_PROPERTY), so no seam shows where its edge meets theirs */}
+                (GUTTER_BLEED_PROPERTY), so no seam shows where its edge meets theirs. Its edge and
+                shadow are then the group's (GROUP_FRAME), except while a zoom animates */}
             <div
               ref={paperRef}
               data-numeral-paper

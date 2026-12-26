@@ -17,10 +17,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const renderHomeView = () => {
+/** Hands the display settings, as components get them, to a test on every render */
+function SettingsCapture({ onSettings }: { onSettings: (settings: DisplaySettingsContextType) => void }) {
+  onSettings(useDisplaySettings());
+  return null;
+}
+
+/**
+ * Renders the home view; with `onSettings`, also hands the test the display settings, e.g. to
+ * set a translucent colour for the visit (only opaque colour pairs are restored from storage)
+ */
+const renderHomeView = (onSettings?: (settings: DisplaySettingsContextType) => void) => {
   const { container } = render(
     <DisplaySettingsProvider>
       <HomeView />
+      {onSettings && <SettingsCapture onSettings={onSettings} />}
     </DisplaySettingsProvider>
   );
   const input = screen.getByLabelText('Decimal integer') as HTMLInputElement;
@@ -1033,8 +1044,12 @@ describe('HomeView quick steps and Random', () => {
 });
 
 describe('HomeView tier guides', () => {
-  // Switching a setting saves it, and later tests start from the defaults
-  afterEach(() => localStorage.clear());
+  // Switching a setting saves it, and later tests start from the defaults. Unmounting first:
+  // it saves any colours still waiting, which are then cleared too
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
   const bandsSwitch = () => screen.getByRole('switch', { name: 'Show Place Tier Guides:' });
   const hairlinesSwitch = () => screen.getByRole('switch', { name: 'Show Dividing Hairlines:' });
@@ -1054,17 +1069,18 @@ describe('HomeView tier guides', () => {
     expect(panel.tagName).toBe('FIELDSET');
     expect(screen.queryByRole('group', { name: 'SVG Display Settings' })).toBeNull();
 
-    // The exported appearance keeps its controls; the guides are a group of their own
+    // The exported appearance keeps its controls; the guides are a group of their own. Changed in
+    // UI-15 S5b CP4: the material selector chooses the colours, as the colour pickers did
     expect(exported.contains(gridSwitch())).toBe(true);
-    expect(exported.contains(screen.getByText('Background color:'))).toBe(true);
-    expect(exported.contains(screen.getByText('Glyph color:'))).toBe(true);
+    expect(exported.contains(within(exported).getByRole('group', { name: 'Material' }))).toBe(true);
+    expect(screen.queryByText('Background color:')).toBeNull();
+    expect(screen.queryByText('Glyph color:')).toBeNull();
     expect(within(exported).getAllByRole('switch')).toEqual([gridSwitch()]);
     expect(within(guides).getAllByRole('switch')).toEqual([bandsSwitch(), hairlinesSwitch(), annotationsSwitch()]);
 
-    // The hint says they are not exported, and that the annotations are hidden when narrow; it describes the group
-    const hint = within(guides).getByText(
-      'Shown on screen only, not included in exports. Tier annotations are hidden on narrow viewer widths.'
-    );
+    // The hint says they are not exported; it describes the group. Changed deliberately in UI-15's
+    // S7 follow-up: the note that the annotations are hidden when narrow moved to their switch's hint
+    const hint = within(guides).getByText('Shown on screen only, not included in exports.', { exact: true });
     expect(guides.getAttribute('aria-describedby')).toBe(hint.id);
 
     // Off by default, and no longer in the viewer
@@ -1121,8 +1137,8 @@ describe('HomeView tier guides', () => {
     expect(cardLayer()!.nextElementSibling).toBe(numeralSvg());
     expect(cardLayer()!.hasAttribute('data-numeral-underlay')).toBe(true);
     expect(cardLayer()!.style.backgroundColor).toBe('');
-    expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
-    expect(numeralSvg().querySelector('rect')!.getAttribute('fill')).toBe('rgba(255, 255, 255, 1)');
+    expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
+    expect(numeralSvg().querySelector('rect')!.getAttribute('fill')).toBe('rgba(250, 248, 245, 1)');
     expect(numeralSvg().contains(cardLayer())).toBe(false);
     expect(viewer().querySelectorAll('svg')).toHaveLength(1);
 
@@ -1181,7 +1197,7 @@ describe('HomeView tier guides', () => {
     const svgRects = () =>
       [...numeralSvg().children].filter((el) => el.localName === 'rect').map((rect) => rect.getAttribute('fill'));
     expect(numeralSvg().firstElementChild!.localName).toBe('rect');
-    expect(svgRects()).toEqual(['rgba(255, 255, 255, 1)', 'url(#grid)']);
+    expect(svgRects()).toEqual(['rgba(250, 248, 245, 1)', 'url(#grid)']);
 
     fireEvent.click(bandsSwitch());
     expect(state()).toEqual(['false', 'true', 'true']);
@@ -1218,11 +1234,14 @@ describe('HomeView tier guides', () => {
     expect(off).not.toMatch(/tier-(guide|band|hairline)|underlay/);
   });
 
+  // Changed in UI-15 S5c: an opaque custom background, applied with setMaterial, in place of a
+  // translucent one, which can no longer be set (setBackgroundColor was removed). Each assertion is
+  // kept: the paper alone is painted with it
   it('paints the chosen background once, on the viewer’s paper, with the guides on or off, and exports the SVG unchanged (UI-13)', () => {
-    // A translucent background: painted once, by the paper alone
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-    const { enter, numeralSvg } = renderHomeView();
+    const background = { r: 20, g: 40, b: 90, a: 1 };
+    let settings!: DisplaySettingsContextType;
+    const { enter, numeralSvg } = renderHomeView((s) => (settings = s));
+    act(() => settings.setMaterial({ background, glyph: settings.glyphColor }));
     enter('8000');
     const image = screen.getByRole('img', { name: /^Mayan numeral for 8000/ });
     const paper = image.parentElement!;
@@ -1262,11 +1281,15 @@ describe('HomeView tier guides', () => {
       card: bands()[0].style.backgroundColor,
     });
 
-    for (const glyph of ['{"r":0,"g":0,"b":0,"a":1}', '{"r":230,"g":180,"b":40,"a":0.4}']) {
+    // Changed in UI-15 S5c: the translucent glyph case (alpha 0.4, set with setGlyphColor) is
+    // retired, as no colour can be set translucent any more; the opaque cases are kept
+    for (const glyph of [{ r: 0, g: 0, b: 0, a: 1 }, { r: 230, g: 180, b: 40, a: 1 }]) {
       localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-      localStorage.setItem('mayastack:glyphColor', glyph);
-      const { enter } = renderHomeView();
+      localStorage.setItem('mayastack:glyphColor', JSON.stringify(glyph));
+      let settings!: DisplaySettingsContextType;
+      const { enter } = renderHomeView((s) => (settings = s));
       enter('400');
+      expect(settings.glyphColor).toEqual(glyph);
       expect(colours()).toEqual({ line: rgbaToCss(expected.hairline), card: rgbaToCss(expected.card) });
       // Changed deliberately in UI-13: the paper paints the background, not the cards' layer
       expect(viewer().querySelector<HTMLElement>('[data-numeral-paper]')!.style.backgroundColor).toBe('rgba(20, 40, 90, 1)');
@@ -1276,6 +1299,7 @@ describe('HomeView tier guides', () => {
 
     // A light background: dark inks
     localStorage.setItem('mayastack:backgroundColor', '{"r":255,"g":255,"b":255,"a":1}');
+    localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
     const { enter } = renderHomeView();
     enter('400');
     const light = getGuideColors({ r: 255, g: 255, b: 255, a: 1 }, VIEWER_BACKDROP.light);
@@ -1635,15 +1659,25 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   const shown = (background: { r: number; g: number; b: number; a: number }, theme: 'light' | 'dark') =>
     rgbaToCss({ ...getGuideColors(background, VIEWER_BACKDROP[theme]).background, a: 1 });
 
-  afterEach(() => localStorage.clear());
+  // Unmounting first: it saves any colours still waiting, which are then cleared too
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+  });
 
-  it('gives both gutters the default white paper’s colour, as the paper has it', () => {
+  /** Saves a paper colour as a complete, opaque pair, with a black glyph colour */
+  const saveOpaquePair = (paper: { r: number; g: number; b: number }) => {
+    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ ...paper, a: 1 }));
+    localStorage.setItem('mayastack:glyphColor', '{"r":0,"g":0,"b":0,"a":1}');
+  };
+
+  it('gives both gutters the default Limestone paper’s colour, as the paper has it', () => {
     fakeSystemScheme();
     const v = renderAnnotated();
     expect(v.gutters()).toHaveLength(2);
-    expect(v.paper().style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
+    expect(v.paper().style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
     for (const gutter of v.gutters()) {
-      expect(gutter.style.backgroundColor).toBe('rgba(255, 255, 255, 1)');
+      expect(gutter.style.backgroundColor).toBe('rgba(250, 248, 245, 1)');
       // Its place, layer and fallback colour as they were
       expect(gutter.className.split(' ')).toEqual(expect.arrayContaining(['sticky', 'z-10', 'w-12', 'bg-canvas']));
     }
@@ -1651,54 +1685,46 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
 
   it('gives both gutters a custom opaque paper colour exactly as the paper has it', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 20, g: 40, b: 90, a: 1 }));
+    saveOpaquePair({ r: 20, g: 40, b: 90 });
     const v = renderAnnotated();
     expect(v.paper().style.backgroundColor).toBe('rgba(20, 40, 90, 1)');
     expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual(['rgba(20, 40, 90, 1)', 'rgba(20, 40, 90, 1)']);
   });
 
-  it('gives both gutters a translucent paper’s colour as shown over the canvas, opaque, not the colour as set', () => {
-    fakeSystemScheme();
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-    const v = renderAnnotated();
-    const expected = shown(background, 'light');
-    // The paper keeps the translucent colour, painted over the canvas; the gutters, the result
-    expect(v.paper().style.backgroundColor).toBe(rgbaToCss(background));
-    expect(expected).not.toBe(rgbaToCss(background));
-    expect(expected).toMatch(/, 1\)$/);
-    expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual([expected, expected]);
-  });
+  // Retired in UI-15 S5c: "gives both gutters a translucent paper’s colour as shown over the
+  // canvas, opaque, not the colour as set": no colour can be set translucent any more
+  // (setBackgroundColor was removed). Compositing a translucent colour over the canvas stays
+  // covered by getGuideColors' own tests (src/utils/guideColors.test.ts)
 
-  it('updates both gutters when the paper colour or the theme changes', () => {
+  // Changed in UI-15 S5c: the translucent paper and its theme-dependent result are retired, as
+  // above; the paper colour now changes with setMaterial, and an opaque colour is still checked to
+  // be the same in both themes
+  it('updates both gutters when the paper colour changes, the same in either theme', () => {
     const setDark = fakeSystemScheme();
     const v = renderAnnotated();
     const colours = () => v.gutters().map((g) => g.style.backgroundColor);
-    expect(colours()).toEqual(['rgba(255, 255, 255, 1)', 'rgba(255, 255, 255, 1)']);
+    expect(colours()).toEqual(['rgba(250, 248, 245, 1)', 'rgba(250, 248, 245, 1)']);
 
-    const translucent = { r: 200, g: 120, b: 30, a: 0.5 };
-    act(() => v.settings().setBackgroundColor(translucent));
-    expect(colours()).toEqual([shown(translucent, 'light'), shown(translucent, 'light')]);
-
-    // The theme, and so the canvas a translucent paper is shown over
+    act(() => v.settings().setMaterial({ background: { r: 5, g: 6, b: 7 }, glyph: v.settings().glyphColor }));
+    expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
     setDark(true);
     expect(v.settings().resolvedTheme).toBe('dark');
-    expect(colours()).toEqual([shown(translucent, 'dark'), shown(translucent, 'dark')]);
-    expect(shown(translucent, 'dark')).not.toBe(shown(translucent, 'light'));
-
-    // An opaque colour is the same in both themes
-    act(() => v.settings().setBackgroundColor({ r: 5, g: 6, b: 7, a: 1 }));
     expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
     setDark(false);
     expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
   });
 
+  // Changed in UI-15 S5c: an opaque custom paper, applied with setMaterial, in place of a
+  // translucent one. Its last check, that the export does not contain the gutters' composited
+  // colour, applied to a translucent paper only: an opaque paper's gutters have the background's
+  // own colour, which the SVG's background rectangle rightly has
   it('keeps the gutters’ colour through zooming, and leaves the export unchanged', () => {
     fakeSystemScheme();
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
+    const background = { r: 20, g: 40, b: 90, a: 1 };
     const v = renderAnnotated();
+    act(() => v.settings().setMaterial({ background, glyph: v.settings().glyphColor }));
     const svg = () => v.viewer().querySelector<SVGSVGElement>('svg.mep-svg')!;
+    expect(svg().firstElementChild!.getAttribute('fill')).toBe(rgbaToCss(background));
     const exported = exportedMarkup(svg());
     const expected = shown(background, 'light');
     for (const button of ['Zoom in', 'Zoom out', 'Zoom out', 'Zoom out', 'Zoom out'] as const) {
@@ -1707,9 +1733,9 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
       // No zooming class, background or otherwise, on the gutters
       for (const gutter of v.gutters()) expect(gutter.className, button).not.toContain('[zooming');
     }
-    // The SVG, the source of the exports, has nothing of the gutters' colour
+    // The SVG, the source of the exports, is unchanged by zooming, and has no annotation gutter
     expect(exportedMarkup(svg())).toBe(exported);
-    expect(exported).not.toContain(expected);
+    expect(exported).not.toMatch(/annotation/);
   });
 
   /** The inks each gutter carries for its labels, power and digit */
@@ -1719,8 +1745,9 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
   ];
   const css = (c: { r: number; g: number; b: number }) => rgbaToCss({ ...c, a: 1 });
 
-  it('gives the labels the dark inks on the default white paper in the dark theme, not the dark theme’s light tokens', () => {
+  it('gives the labels the dark inks on a saved white paper in the dark theme, not the dark theme’s light tokens', () => {
     const setDark = fakeSystemScheme();
+    saveOpaquePair({ r: 255, g: 255, b: 255 });
     const v = renderAnnotated();
     setDark(true);
     expect(v.settings().resolvedTheme).toBe('dark');
@@ -1744,27 +1771,30 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
       const { power, digit } = getAnnotationLabelColors(getGuideColors(paper, VIEWER_BACKDROP.light).background);
       return [css(power), css(digit)];
     };
+    // Changed in UI-15 S5c: each paper applied with setMaterial (setBackgroundColor was removed),
+    // the glyph colour kept; the translucent paper's case at the end is retired, as no colour can be
+    // set translucent any more
+    const setPaper = (background: { r: number; g: number; b: number }) =>
+      act(() => v.settings().setMaterial({ background, glyph: v.settings().glyphColor }));
     // Dark Stela: the dark theme's tokens, kept
-    act(() => v.settings().setBackgroundColor({ r: 0x1d, g: 0x20, b: 0x26, a: 1 }));
+    setPaper({ r: 0x1d, g: 0x20, b: 0x26 });
     for (const gutter of v.gutters()) {
       expect(inks(gutter)).toEqual([css(ANNOTATION_LABEL_INKS.light.power), css(ANNOTATION_LABEL_INKS.light.digit)]);
     }
     // Weathered Limestone: darker than the light theme's tokens, to reach 4.5:1
     const weathered = { r: 0xc7, g: 0xbc, b: 0x9f, a: 1 };
-    act(() => v.settings().setBackgroundColor(weathered));
+    setPaper(weathered);
     expect(expected(weathered)).toEqual(['rgba(82, 76, 62, 1)', 'rgba(93, 74, 0, 1)']);
     for (const gutter of v.gutters()) expect(inks(gutter)).toEqual(expected(weathered));
-    // A translucent paper: the inks for its colour as shown, over the canvas
-    const translucent = { r: 20, g: 40, b: 90, a: 0.35 };
-    act(() => v.settings().setBackgroundColor(translucent));
-    for (const gutter of v.gutters()) expect(inks(gutter)).toEqual(expected(translucent));
   });
 
   it('keeps the inks out of the SVG, so the export is the same with the annotations on or off', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 0xc7, g: 0xbc, b: 0x9f, a: 1 }));
+    saveOpaquePair({ r: 0xc7, g: 0xbc, b: 0x9f });
     const v = renderAnnotated();
     const svg = () => v.viewer().querySelector<SVGSVGElement>('svg.mep-svg')!;
+    // Weathered Limestone's paper, whose adjusted inks the export must not contain
+    expect(v.paper().style.backgroundColor).toBe('rgba(199, 188, 159, 1)');
     const on = exportedMarkup(svg());
     expect(v.gutters().every((g) => inks(g).every((ink) => ink !== ''))).toBe(true);
     expect(on).not.toMatch(/annotation|rgba\(82, 76, 62|rgba\(93, 74, 0/);
@@ -1775,7 +1805,7 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
 
   it('shows no gutters, and nothing breaks, without annotations, and in Date mode keeps both coloured', () => {
     fakeSystemScheme();
-    localStorage.setItem('mayastack:backgroundColor', JSON.stringify({ r: 20, g: 40, b: 90, a: 1 }));
+    saveOpaquePair({ r: 20, g: 40, b: 90 });
     const v = renderAnnotated();
     act(() => v.settings().setShowTierAnnotations(false));
     expect(v.gutters()).toHaveLength(0);
@@ -1786,5 +1816,73 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
     fireEvent.click(screen.getByLabelText('Date input'));
     fireEvent.click(screen.getAllByRole('gridcell', { name: /^Choose .* 15th, \d{4}$/ })[0]);
     expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual(['rgba(20, 40, 90, 1)', 'rgba(20, 40, 90, 1)']);
+  });
+});
+
+describe('HomeView: the Custom Material dialog’s preview (UI-15 S5b, CP3)', () => {
+  afterEach(() => localStorage.clear());
+
+  const openCustom = () => fireEvent.click(screen.getByRole('button', { name: /^Custom/ }));
+  const closeCustom = () => fireEvent.click(within(document.querySelector('dialog')!).getByRole('button', { name: 'Cancel' }));
+  const previewImage = () => within(document.querySelector('dialog')!).getByRole('img', { name: 'Numeral in the draft colours' });
+  const previewSvg = () => previewImage().querySelector<SVGSVGElement>('svg.mep-svg')!;
+  const digits = (svg: SVGSVGElement) =>
+    [...svg.querySelectorAll('g[data-digit-index]')].map((g) => Number(g.getAttribute('data-digit-value')));
+  /** The preview's numeral, size and caption, which never depend on the input or the mode */
+  const preview = () => ({
+    digits: digits(previewSvg()),
+    viewBox: previewSvg().getAttribute('viewBox'),
+    // Changed deliberately in the UI-15 S5b CP3c refinements (2026-11-30): the responsive width is a
+    // Tailwind class, min(350px, 100%, 43.75svh), no longer an inline 350px style
+    width: previewImage().className.split(' ').find((name) => name.startsWith('w-[')),
+    captioned: previewImage().closest('[data-material-preview-band]')!.textContent!.includes('Sample numeral'),
+  });
+  const SAMPLE = { digits: [19, 0, 7], viewBox: '0 0 350 240', width: 'w-[min(350px,100%,43.75svh)]', captioned: true };
+
+  it('always previews the captioned sample, whatever the input or the mode', () => {
+    const { enter } = renderHomeView();
+    // 0 (the start), a larger number, empty and invalid input
+    for (const text of [null, '8000400019', '', '12.5']) {
+      if (text !== null) enter(text);
+      openCustom();
+      expect(preview(), String(text)).toEqual(SAMPLE);
+      closeCustom();
+    }
+    // Date mode, without and with a date
+    fireEvent.click(screen.getByRole('radio', { name: 'Date' }));
+    openCustom();
+    expect(preview()).toEqual(SAMPLE);
+    closeCustom();
+    fireEvent.click(screen.getByLabelText('Date input'));
+    fireEvent.click(screen.getAllByRole('gridcell', { name: /^Choose .* 25th, \d{4}$/ })[0]);
+    openCustom();
+    expect(preview()).toEqual(SAMPLE);
+  });
+
+  it('adds a second renderer only while open, leaving the viewer and its export unchanged', () => {
+    localStorage.setItem('mayastack:showGrid', 'true');
+    const { enter, numeralSvg } = renderHomeView();
+    enter('8000400019');
+    const viewer = card('Mayan Numeral Stack');
+    const viewerSvg = numeralSvg();
+    const viewerHtml = viewer.innerHTML;
+    const exported = exportedMarkup(viewerSvg);
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(1);
+
+    openCustom();
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(2);
+    expect(numeralSvg()).toBe(viewerSvg);
+    expect(viewer.innerHTML).toBe(viewerHtml);
+    expect(exportedMarkup(viewerSvg)).toBe(exported);
+    // The viewer keeps its grid and its pattern ID, the only one on the page
+    expect(document.querySelectorAll('#grid')).toHaveLength(1);
+    expect(viewerSvg.querySelector('#grid')).not.toBeNull();
+    expect(preview()).toEqual(SAMPLE);
+
+    closeCustom();
+    expect(document.querySelectorAll('svg.mep-svg')).toHaveLength(1);
+    expect(numeralSvg()).toBe(viewerSvg);
+    expect(viewer.innerHTML).toBe(viewerHtml);
+    expect(exportedMarkup(viewerSvg)).toBe(exported);
   });
 });
