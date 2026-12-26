@@ -1657,7 +1657,10 @@ test.describe('browser storage', () => {
     // Shown with the shared focus ring, as keyboard focus
     expect(await panel.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
     // From the panel, Tab goes on to its first control: the material selector's checked preset,
-    // Limestone after the recovery (UI-15 S3)
+    // Limestone after the recovery (UI-15 S3). Changed deliberately in UI-15 S7-CP2: the Material
+    // hint's information button comes first
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeFocused();
     await expect(panel.getByRole('radio', { name: 'Limestone', exact: true })).toBeChecked();
@@ -1737,8 +1740,11 @@ test.describe('material selector (UI-15 S3)', () => {
     await expect(preset(page, 'Limestone')).toBeChecked();
     expect(await renderedColours(page)).toEqual(LIMESTONE_COLOURS);
 
-    // Tab enters the group at the checked preset, shown with the shared focus outline on its tile
+    // Tab enters the group at the checked preset, shown with the shared focus outline on its tile.
+    // Changed deliberately in UI-15 S7-CP2: after the Material hint's information button
     await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(materialGroup(page).getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(preset(page, 'Limestone')).toBeFocused();
     const limestoneTile = materialGroup(page).locator('[data-material-tile="limestone"]');
@@ -1903,10 +1909,18 @@ test.describe('material selector (UI-15 S3)', () => {
   }
 
   test('shows the focused preset’s colours on keyboard focus, follows the arrow keys, and closes with Escape', async ({ page }) => {
-    const tooltip = page.getByRole('tooltip');
-    // Tab follows the panel's focus at once: the tooltip still opens (react-tooltip's own focus
-    // handling dropped a focus change within 50 ms of the previous one)
+    // Changed deliberately in UI-15 S7-CP2: the tooltip shown, excluding one closing. Tab now
+    // passes the Material hint's button first; as the preset's tooltip opens, the coordinator hides
+    // that hint at once (`visibility: hidden`, never painted beside it), but react-tooltip keeps its
+    // element, with its closing class, until its fade's end unmounts it
+    const tooltip = page.locator('[role="tooltip"]:not(.react-tooltip__closing)');
+    // Tab follows the previous focus at once: the tooltip still opens (react-tooltip's own focus
+    // handling dropped a focus change within 50 ms of the previous one). Changed deliberately in
+    // UI-15 S7-CP2: the Material hint's information button comes first, its hint shown, then
+    // replaced by the preset's colours
     await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(materialGroup(page).getByRole('button', { name: 'About Material', exact: true })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(preset(page, 'Limestone')).toBeFocused();
     await expect(tooltip).toHaveText('Glyphs: #14171D Background: #FAF8F5');
@@ -1994,6 +2008,818 @@ test.describe('material selector (UI-15 S3)', () => {
     await page.keyboard.press('ArrowRight');
     expect(await tile('obsidian-basalt').evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
   });
+});
+
+test.describe('settings hint tooltips (UI-15 S7-CP2)', () => {
+  const MATERIAL_HINT =
+    'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.';
+  const SWITCH_HINTS = [
+    ['Show Grid:', 'Draws a grid behind the numeral, in the viewer and in SVG and PNG exports.'],
+    ['Show Place Tier Guides:', 'Shades a card behind each place tier of the numeral.'],
+    ['Show Dividing Hairlines:', 'Draws a thin line between neighbouring place tiers.'],
+    // Changed deliberately in UI-15's S7 follow-up: the narrow-width note, moved from the Viewer guides paragraph
+    [
+      'Show Tier Annotations:',
+      "Shows each tier's power of 20 and, in Number mode, its digit. On narrow viewer widths, tier annotations are hidden.",
+    ],
+  ] as const;
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material', exact: true });
+  const aboutMaterial = (page: Page) => settingsPanel(page).getByRole('button', { name: 'About Material', exact: true });
+  const toggle = (page: Page, name: string) => settingsPanel(page).getByRole('switch', { name, exact: true });
+  const labelOf = (page: Page, name: string) => settingsPanel(page).locator('label', { hasText: name });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  const customTile = (page: Page) => materialGroup(page).locator('[data-material-tile="custom"]');
+  /**
+   * The tooltip shown: neither closing (`react-tooltip__closing`, react-tooltip's 150 ms fade-out,
+   * after which it is removed) nor dismissed (hidden at once, `invisible`, UI-15 S7-CP2 corrections)
+   */
+  const shownTooltip = (page: Page) => page.locator('[role="tooltip"]:not(.react-tooltip__closing):not(.invisible)');
+
+  test('names the Material group "Material" alone, and its button "About Material", described by the hint', async ({ page }) => {
+    await expect(materialGroup(page)).toHaveCount(1);
+    await expect(materialGroup(page)).toHaveAccessibleName('Material');
+    await expect(aboutMaterial(page)).toHaveAccessibleName('About Material');
+    await expect(aboutMaterial(page)).toHaveAccessibleDescription(MATERIAL_HINT);
+    for (const [name, hint] of SWITCH_HINTS) {
+      await expect(toggle(page, name)).toHaveAccessibleName(name);
+      await expect(toggle(page, name)).toHaveAccessibleDescription(hint);
+    }
+
+    // While the hint is shown, the button's description is still its own, once: react-tooltip
+    // describes only the icon it is placed on, which is hidden from assistive technology
+    await aboutMaterial(page).focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    const tooltip = shownTooltip(page);
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await expect(aboutMaterial(page)).toHaveAccessibleDescription(MATERIAL_HINT);
+    const tooltipId = await tooltip.getAttribute('id');
+    const referrers = await page.evaluate(
+      (id) => [...document.querySelectorAll(`[aria-describedby~="${id}"]`)].map((el) => ({
+        hidden: el.closest('[aria-hidden="true"]') !== null,
+        insideButton: el.closest('[data-material-hint-button]') !== null,
+      })),
+      tooltipId
+    );
+    expect(referrers).toEqual([{ hidden: true, insideButton: true }]);
+  });
+
+  test('gives the About Material button a target of at least 24 × 24 px, without changing the legend’s height', async ({ page }) => {
+    for (const width of [320, 375, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      await aboutMaterial(page).scrollIntoViewIfNeeded();
+      const box = (await aboutMaterial(page).boundingBox())!;
+      expect(box.width, `${width}px`).toBeGreaterThanOrEqual(24);
+      expect(box.height, `${width}px`).toBeGreaterThanOrEqual(24);
+      // Not overlapping the label before it
+      const label = (await materialGroup(page).getByText('Material', { exact: true }).boundingBox())!;
+      expect(box.x, `${width}px`).toBeGreaterThanOrEqual(label.x + label.width - 0.5);
+      // The legend keeps the line height of its small text
+      const legendHeight = await materialGroup(page).locator('legend').evaluate((el) => el.getBoundingClientRect().height);
+      expect(legendHeight, `${width}px`).toBeLessThanOrEqual(20.5);
+    }
+  });
+
+  test('shows each hint on keyboard focus, with Escape closing it only; the Material button shows it on Enter and Space too', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+    await expect(aboutMaterial(page)).toBeFocused();
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await expect(aboutMaterial(page)).toBeFocused();
+    // Activation shows it, and again shows it rather than closing it
+    await page.keyboard.press('Enter');
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(150);
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await page.keyboard.press('Escape');
+    await expect(tooltip).toHaveCount(0);
+    await page.keyboard.press('Space');
+    await expect(tooltip).toHaveText(MATERIAL_HINT);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    for (const [name, hint] of SWITCH_HINTS) {
+      await toggle(page, name).focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(toggle(page, name)).toBeFocused();
+      await expect(tooltip, name).toHaveText(hint);
+      await expect(tooltip).toHaveCount(1);
+      await page.keyboard.press('Escape');
+      await expect(tooltip, name).toHaveCount(0);
+      await expect(toggle(page, name)).toBeFocused();
+      await expect(toggle(page, name)).toHaveAttribute('aria-checked', 'false');
+    }
+  });
+
+  test('shows a hint on hovering a switch’s label or icon, never the switch, and none on a mouse click', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    const [name, hint] = SWITCH_HINTS[0];
+    await toggle(page, name).hover();
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await labelOf(page, name).hover();
+    await expect(tooltip).toHaveText(hint);
+    await toggle(page, name).hover();
+    await expect(tooltip).toHaveCount(0);
+    await toggle(page, name).locator('xpath=..').locator('[data-hint-icon]').hover();
+    await expect(tooltip).toHaveText(hint);
+    await page.mouse.move(0, 0);
+    await expect(tooltip).toHaveCount(0);
+    // A click on the switch (not keyboard focus) shows no hint
+    await toggle(page, name).click();
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await toggle(page, name).click();
+  });
+
+  test('shows one tooltip at a time between the presets and the hints, never restoring the one displaced', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    // A focused preset, then a hovered hint
+    await preset(page, 'Limestone').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+    await expect(tooltip).toHaveText('Glyphs: #F2CA50 Background: #1D2026');
+    await labelOf(page, 'Show Grid:').hover();
+    await expect(tooltip).toHaveText(SWITCH_HINTS[0][1]);
+    // The preset's is removed once faded out, not merely hidden
+    await expect(page.getByRole('tooltip')).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+    await expect(preset(page, 'Dark Stela')).toBeFocused();
+
+    // A focused switch's hint, then a hovered preset
+    await toggle(page, 'Show Place Tier Guides:').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(tooltip).toHaveText(SWITCH_HINTS[1][1]);
+    await materialGroup(page).locator('[data-material-tile="obsidian-basalt"]').hover();
+    await expect(tooltip).toHaveText('Glyphs: #E8DFD1 Background: #090B0E');
+    await expect(page.getByRole('tooltip')).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(200);
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  test('closes a hint left open as Custom opens from the keyboard, so the first Escape closes the dialog', async ({ page }) => {
+    const tooltip = shownTooltip(page);
+    // Custom has keyboard focus, then the pointer rests on a hint area
+    await preset(page, 'Limestone').focus();
+    await page.keyboard.press('Tab');
+    await expect(customTile(page)).toBeFocused();
+    await expect(tooltip).toHaveText('Create your own stela colours');
+    await labelOf(page, 'Show Grid:').hover();
+    await expect(tooltip).toHaveText(SWITCH_HINTS[0][1]);
+
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(tooltip).toHaveCount(0);
+    // The first Escape closes the dialog, focus returning to Custom
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(customTile(page)).toBeFocused();
+    // No tooltip comes back, while the pointer stays still
+    await page.waitForTimeout(300);
+    await expect(tooltip).toHaveCount(0);
+  });
+
+  for (const width of [320, 375]) {
+    test(`keeps every hint inside the screen at ${width} px, with the switch rows fitting the panel`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 });
+      const tooltip = shownTooltip(page);
+      const onScreen = async () => {
+        const box = (await tooltip.boundingBox())!;
+        return box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= 640;
+      };
+      await aboutMaterial(page).scrollIntoViewIfNeeded();
+      await aboutMaterial(page).hover();
+      await expect(tooltip).toHaveText(MATERIAL_HINT);
+      await expect.poll(onScreen, 'Material').toBe(true);
+      const panelBox = (await settingsPanel(page).boundingBox())!;
+      for (const [name, hint] of SWITCH_HINTS) {
+        await labelOf(page, name).scrollIntoViewIfNeeded();
+        await labelOf(page, name).hover();
+        await expect(tooltip).toHaveText(hint);
+        await expect.poll(onScreen, name).toBe(true);
+        // The label, its icon and the switch stay within the panel
+        for (const box of [
+          (await labelOf(page, name).boundingBox())!,
+          (await toggle(page, name).locator('xpath=..').locator('[data-hint-icon]').boundingBox())!,
+          (await toggle(page, name).boundingBox())!,
+        ]) {
+          expect(box.x, name).toBeGreaterThanOrEqual(panelBox.x);
+          expect(box.x + box.width, name).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+        }
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+  }
+});
+
+/*
+ * UI-15 S7-CP2 corrections, in Chromium: a dismissed tooltip hidden at once; hover suppressed after
+ * the Custom dialog for a pointer that has not moved; react-tooltip's lost reopen recovered; the
+ * placement above or below, never beside, clear of the control's focus ring; forced colours.
+ */
+test.describe('settings and preset tooltips: corrections (UI-15 S7-CP2 corrections)', () => {
+  const GRID_HINT = 'Draws a grid behind the numeral, in the viewer and in SVG and PNG exports.';
+  const GUIDES_HINT = 'Shades a card behind each place tier of the numeral.';
+  const INVITATION = 'Create your own stela colours';
+  const SWITCHES = ['Show Grid:', 'Show Place Tier Guides:', 'Show Dividing Hairlines:', 'Show Tier Annotations:'] as const;
+  const PRESETS = ['Limestone', 'Dark Stela', 'Obsidian Basalt', 'Weathered Limestone'] as const;
+  const settingsPanel = (page: Page) => page.getByRole('group', { name: 'Stela Material & Glyph Settings' });
+  const materialGroup = (page: Page) => settingsPanel(page).getByRole('group', { name: 'Material', exact: true });
+  const aboutMaterial = (page: Page) => settingsPanel(page).getByRole('button', { name: 'About Material', exact: true });
+  const toggle = (page: Page, name: string) => settingsPanel(page).getByRole('switch', { name, exact: true });
+  const labelOf = (page: Page, name: string) => settingsPanel(page).locator('label', { hasText: name });
+  const preset = (page: Page, name: string) => materialGroup(page).getByRole('radio', { name, exact: true });
+  const tileOf = (page: Page, name: string) => preset(page, name).locator('xpath=ancestor::label[1]');
+  const customTile = (page: Page) => materialGroup(page).locator('[data-material-tile="custom"]');
+  /** Painted: rendered, visible and not fully transparent, whether shown or fading out */
+  const paintedTexts = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[role="tooltip"]')]
+        .filter((tooltip) => {
+          const style = getComputedStyle(tooltip);
+          return style.visibility === 'visible' && parseFloat(style.opacity) > 0;
+        })
+        .map((tooltip) => tooltip.textContent)
+    );
+  /** Waits until exactly this tooltip is painted, at its full opacity */
+  const expectShownAlone = (page: Page, text: string) =>
+    expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"]')]
+            .filter((tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0)
+            .map((tooltip) => `${tooltip.textContent}@${getComputedStyle(tooltip).opacity}`)
+        )
+      )
+      .toEqual([expect.stringMatching(new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@(0\\.9|1)$`))]);
+  /** Keyboard use first, so a script's focus is shown (`:focus-visible`), as Chromium decides it */
+  const useKeyboard = async (page: Page) => {
+    await settingsPanel(page).focus();
+    await page.keyboard.press('Tab');
+  };
+
+  /** Records, every frame, the tooltips painted and whether a dialog is open, until stopped */
+  async function startFrameSampler(page: Page) {
+    await page.evaluate(() => {
+      const frames: { painted: string[]; dialog: boolean }[] = [];
+      let running = true;
+      const tick = () => {
+        if (!running) return;
+        frames.push({
+          painted: [...document.querySelectorAll('[role="tooltip"]')]
+            .filter((tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0)
+            .map((tooltip) => tooltip.textContent ?? ''),
+          dialog: document.querySelector('dialog[open]') !== null,
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      (window as unknown as { stopSampler: () => typeof frames }).stopSampler = () => {
+        running = false;
+        return frames;
+      };
+    });
+  }
+  const stopFrameSampler = (page: Page) =>
+    page.evaluate(() => (window as unknown as { stopSampler: () => { painted: string[]; dialog: boolean }[] }).stopSampler());
+
+  /** The most tooltip nodes in Chromium's accessibility tree, read repeatedly for `ms` */
+  async function mostAccessibleTooltips(page: Page, ms: number) {
+    const cdp = await page.context().newCDPSession(page);
+    let most = 0;
+    let reads = 0;
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as { nodes: { ignored: boolean; role?: { value: string } }[] };
+      most = Math.max(most, nodes.filter((node) => !node.ignored && node.role?.value === 'tooltip').length);
+      reads++;
+    }
+    await cdp.detach();
+    return { most, reads };
+  }
+
+  const OWNERSHIP_CASES: { name: string; first: (page: Page) => Promise<void>; second: (page: Page) => Promise<void> }[] = [
+    {
+      name: 'a focused preset, then a hovered hint',
+      first: async (page) => {
+        await preset(page, 'Dark Stela').focus();
+        await expectShownAlone(page, 'Glyphs: #F2CA50 Background: #1D2026');
+      },
+      second: (page) => labelOf(page, 'Show Grid:').hover(),
+    },
+    {
+      name: 'a focused switch, then a hovered preset',
+      first: async (page) => {
+        await toggle(page, 'Show Place Tier Guides:').focus();
+        await expectShownAlone(page, GUIDES_HINT);
+      },
+      second: (page) => tileOf(page, 'Obsidian Basalt').hover(),
+    },
+    {
+      name: 'Tab from About Material to a preset',
+      first: async (page) => {
+        await aboutMaterial(page).focus();
+        await expectShownAlone(page, 'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.');
+      },
+      second: (page) => page.keyboard.press('Tab'),
+    },
+  ];
+
+  for (const { name, first, second } of OWNERSHIP_CASES) {
+    test(`never paints or exposes two tooltips at once: ${name}`, async ({ page }) => {
+      await useKeyboard(page);
+      await first(page);
+      await startFrameSampler(page);
+      const [, tree] = await Promise.all([second(page), mostAccessibleTooltips(page, 400)]);
+      await page.waitForTimeout(100);
+      const frames = await stopFrameSampler(page);
+      expect(frames.length).toBeGreaterThan(10);
+      for (const frame of frames) expect(frame.painted.length, JSON.stringify(frame)).toBeLessThanOrEqual(1);
+      expect(tree.most).toBeLessThanOrEqual(1);
+      // The newer tooltip is shown in the end
+      expect(frames.at(-1)!.painted).toHaveLength(1);
+    });
+  }
+
+  test('paints and exposes no tooltip once the Custom dialog opens', async ({ page }) => {
+    await useKeyboard(page);
+    await customTile(page).focus();
+    await expectShownAlone(page, INVITATION);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+    await startFrameSampler(page);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    const tree = await mostAccessibleTooltips(page, 300);
+    const frames = await stopFrameSampler(page);
+    const withDialog = frames.filter((frame) => frame.dialog);
+    expect(withDialog.length).toBeGreaterThan(5);
+    for (const frame of withDialog) expect(frame.painted, JSON.stringify(frame)).toEqual([]);
+    expect(tree.most).toBe(0);
+  });
+
+  const ORDINARY_CLOSES: { name: string; open: (page: Page) => Promise<void>; close: (page: Page) => Promise<void> }[] = [
+    {
+      name: 'Escape',
+      open: (page) => toggle(page, 'Show Grid:').focus(),
+      close: (page) => page.keyboard.press('Escape'),
+    },
+    {
+      name: 'blur',
+      open: (page) => toggle(page, 'Show Grid:').focus(),
+      close: (page) => toggle(page, 'Show Grid:').blur(),
+    },
+    {
+      name: 'pointer leave',
+      open: async (page) => {
+        // Nothing focused, so leaving closes the hint rather than showing a focused one
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        await labelOf(page, 'Show Grid:').hover();
+      },
+      close: (page) => page.mouse.move(1, 1),
+    },
+  ];
+
+  for (const { name, open, close } of ORDINARY_CLOSES) {
+    test(`keeps the fade-out for an ordinary close: ${name}`, async ({ page }) => {
+      await useKeyboard(page);
+      await open(page);
+      await expect.poll(() => paintedTexts(page)).toHaveLength(1);
+      await page.waitForTimeout(200);
+      // Sampling every frame from before the close
+      await page.evaluate(() => {
+        const seen: number[] = [];
+        let running = true;
+        const tick = () => {
+          if (!running) return;
+          for (const tooltip of document.querySelectorAll('[role="tooltip"].react-tooltip__closing')) {
+            if (getComputedStyle(tooltip).visibility === 'visible') seen.push(parseFloat(getComputedStyle(tooltip).opacity));
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+        (window as unknown as { stopFade: () => number[] }).stopFade = () => {
+          running = false;
+          return seen;
+        };
+      });
+      await close(page);
+      await page.waitForTimeout(400);
+      const seen = await page.evaluate(() => (window as unknown as { stopFade: () => number[] }).stopFade());
+      // Visible, fading, between full and none
+      expect(seen.some((opacity) => opacity > 0.05 && opacity < 0.85)).toBe(true);
+    });
+  }
+
+  test('keeps the presets’ tooltip moving between tiles as before: never hidden, ending on the hovered tile', async ({ page }) => {
+    await tileOf(page, 'Limestone').hover();
+    await expectShownAlone(page, 'Glyphs: #14171D Background: #FAF8F5');
+    await startFrameSampler(page);
+    const hidden = page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          let seen = false;
+          const start = performance.now();
+          const tick = () => {
+            if (document.querySelector('[role="tooltip"].invisible')) seen = true;
+            if (performance.now() - start < 400) requestAnimationFrame(tick);
+            else resolve(seen);
+          };
+          requestAnimationFrame(tick);
+        })
+    );
+    await tileOf(page, 'Dark Stela').hover();
+    expect(await hidden).toBe(false);
+    const frames = await stopFrameSampler(page);
+    for (const frame of frames) expect(frame.painted.length).toBeLessThanOrEqual(1);
+    await expectShownAlone(page, 'Glyphs: #F2CA50 Background: #1D2026');
+  });
+
+  test('never loses a tooltip reopened 100–200 ms after Escape closed it: presets and settings hints', async ({ page }) => {
+    test.setTimeout(120_000);
+    await useKeyboard(page);
+    const sweep = (pair: { first: string; second: string; expected: string }) =>
+      page.evaluate(async ({ first, second, expected }) => {
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+        const painted = () =>
+          [...document.querySelectorAll('[role="tooltip"]')].filter(
+            (tooltip) => getComputedStyle(tooltip).visibility === 'visible' && parseFloat(getComputedStyle(tooltip).opacity) > 0.5
+          );
+        const lost: number[] = [];
+        let trials = 0;
+        for (let delay = 100; delay <= 200; delay += 4) {
+          (document.querySelector(first) as HTMLElement).focus();
+          await wait(300);
+          document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          await wait(delay);
+          (document.querySelector(second) as HTMLElement).focus();
+          await wait(400);
+          trials++;
+          if (!painted().some((tooltip) => tooltip.textContent === expected)) lost.push(delay);
+        }
+        return { trials, lost };
+      }, pair);
+    const presets = await sweep({
+      first: 'input[type="radio"][value="limestone"]',
+      second: 'input[type="radio"][value="dark-stela"]',
+      expected: 'Glyphs: #F2CA50 Background: #1D2026',
+    });
+    const switchIds = await Promise.all(['Show Grid:', 'Show Place Tier Guides:'].map((name) => toggle(page, name).getAttribute('id')));
+    const hints = await sweep({ first: `[id="${switchIds[0]}"]`, second: `[id="${switchIds[1]}"]`, expected: GUIDES_HINT });
+    expect(presets.lost).toEqual([]);
+    expect(hints.lost).toEqual([]);
+  });
+
+  for (const width of [375, 1280]) {
+    test.describe(`with the pointer still as the Custom dialog closes, at ${width} px`, () => {
+      test.beforeEach(async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+      });
+
+      test('shows no hint for a pointer resting on a hint area, until it leaves and enters again', async ({ page }) => {
+        await useKeyboard(page);
+        await labelOf(page, 'Show Grid:').scrollIntoViewIfNeeded();
+        await labelOf(page, 'Show Grid:').hover();
+        await expectShownAlone(page, GRID_HINT);
+        await customTile(page).focus();
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await expect(customTile(page)).toBeFocused();
+        await page.waitForTimeout(400);
+        expect(await paintedTexts(page)).toEqual([]);
+        // A real leave and enter
+        await page.mouse.move(1, 1);
+        await labelOf(page, 'Show Grid:').hover();
+        await expectShownAlone(page, GRID_HINT);
+      });
+
+      test('shows no tooltip for a pointer resting on the Custom tile, until it leaves and enters again', async ({ page }) => {
+        await customTile(page).scrollIntoViewIfNeeded();
+        await customTile(page).click();
+        await expect(page.getByRole('dialog')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('dialog')).toHaveCount(0);
+        await page.waitForTimeout(400);
+        expect(await paintedTexts(page)).toEqual([]);
+        await page.mouse.move(1, 1);
+        await customTile(page).hover();
+        await expectShownAlone(page, INVITATION);
+      });
+    });
+  }
+
+  test('shows a hint at once on the first hover after the dialog, for a pointer moved away while it was open', async ({ page }) => {
+    await useKeyboard(page);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+    await customTile(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.mouse.move(5, 5, { steps: 3 });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await labelOf(page, 'Show Grid:').hover();
+    await expectShownAlone(page, GRID_HINT);
+  });
+
+  /**
+   * The shown tooltip, its arrow and the focused control's focus-ring box (the control grown by its
+   * outline's offset and width: a preset's ring is on its tile), with the screen's size
+   */
+  const measureFocused = (page: Page) =>
+    page.evaluate(() => {
+      const box = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+      const tooltip = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')].find(
+        (t) => getComputedStyle(t).visibility === 'visible' && t.classList.contains('react-tooltip__show')
+      )!;
+      const active = document.activeElement as HTMLElement;
+      const ringElement = active.matches('input[type="radio"]') ? active.closest('label')! : active;
+      const style = getComputedStyle(ringElement);
+      const grow = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+      const r = ringElement.getBoundingClientRect();
+      return {
+        place: [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!.replace('react-tooltip__place-', ''),
+        tooltip: box(tooltip.getBoundingClientRect()),
+        arrow: box(tooltip.querySelector('.react-tooltip-arrow')!.getBoundingClientRect()),
+        ring: { left: r.left - grow, top: r.top - grow, right: r.right + grow, bottom: r.bottom + grow },
+        outline: { style: style.outlineStyle, width: parseFloat(style.outlineWidth), focusVisible: active.matches(':focus-visible') },
+        opacity: getComputedStyle(tooltip).opacity,
+        border: { style: getComputedStyle(tooltip).borderTopStyle, width: parseFloat(getComputedStyle(tooltip).borderTopWidth) },
+        colours: { background: getComputedStyle(tooltip).backgroundColor, text: getComputedStyle(tooltip).color },
+        screen: { width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth },
+      };
+    });
+  type Box = { left: number; top: number; right: number; bottom: number };
+  const intersects = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  /** The system colours in forced-colours mode, as a probe element computes them */
+  const systemColours = (page: Page) =>
+    page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'background: Canvas; color: CanvasText; position: fixed;';
+      document.body.append(probe);
+      const colours = { background: getComputedStyle(probe).backgroundColor, text: getComputedStyle(probe).color };
+      probe.remove();
+      return colours;
+    });
+
+  const MODES = [
+    { name: 'light', colorScheme: 'light', forcedColors: 'none' },
+    { name: 'dark', colorScheme: 'dark', forcedColors: 'none' },
+    { name: 'forced colours', colorScheme: 'light', forcedColors: 'active' },
+  ] as const;
+  const SIZES = [
+    { width: 320, height: 640 },
+    { width: 375, height: 667 },
+    { width: 768, height: 1024 },
+    { width: 1280, height: 800 },
+  ] as const;
+
+  for (const mode of MODES) {
+    for (const size of SIZES) {
+      test(`keeps every panel and preset tooltip above or below its control, clear of its focus ring: ${size.width} px, ${mode.name}`, async ({ page }) => {
+        test.setTimeout(90_000);
+        await page.emulateMedia({ colorScheme: mode.colorScheme, forcedColors: mode.forcedColors });
+        await page.setViewportSize(size);
+        await page.goto('./');
+        await useKeyboard(page);
+        const system = mode.forcedColors === 'active' ? await systemColours(page) : null;
+        const controls: [string, () => ReturnType<Page['locator']>][] = [
+          ['About Material', () => aboutMaterial(page)],
+          ...PRESETS.map((name): [string, () => ReturnType<Page['locator']>] => [name, () => preset(page, name)]),
+          ['Custom', () => customTile(page)],
+          ...SWITCHES.map((name): [string, () => ReturnType<Page['locator']>] => [name, () => toggle(page, name)]),
+        ];
+        for (const [name, control] of controls) {
+          await control().focus();
+          await expect.poll(() => page.evaluate(() =>
+            [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+          ), name).toBe(true);
+          const m = await measureFocused(page);
+          expect(['top', 'bottom'], name).toContain(m.place);
+          expect(intersects(m.tooltip, m.ring), `${name}: tooltip over the focus ring ${JSON.stringify(m)}`).toBe(false);
+          expect(intersects(m.arrow, m.ring), `${name}: arrow over the focus ring ${JSON.stringify(m)}`).toBe(false);
+          expect(m.tooltip.left, name).toBeGreaterThanOrEqual(0);
+          expect(m.tooltip.right, name).toBeLessThanOrEqual(m.screen.width);
+          expect(m.tooltip.top, name).toBeGreaterThanOrEqual(0);
+          expect(m.tooltip.bottom, name).toBeLessThanOrEqual(m.screen.height);
+          expect(m.screen.scrollWidth, name).toBeLessThanOrEqual(m.screen.width);
+          expect(m.outline, name).toEqual({ style: 'solid', width: 2, focusVisible: true });
+          if (system) {
+            expect(m.opacity, name).toBe('1');
+            expect(m.border.style, name).toBe('solid');
+            expect(m.border.width, name).toBeGreaterThanOrEqual(1);
+            expect(m.colours, name).toEqual(system);
+          }
+        }
+      });
+    }
+  }
+
+  for (const size of SIZES) {
+    test(`keeps hovered hints and preset tooltips clear of their controls: ${size.width} px`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const cases: [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>][] = [
+        ['About Material', () => aboutMaterial(page), () => aboutMaterial(page)],
+        ...SWITCHES.map((name): [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>] => [name, () => labelOf(page, name), () => toggle(page, name)]),
+        ...PRESETS.map((name): [string, () => ReturnType<Page['locator']>, () => ReturnType<Page['locator']>] => [name, () => tileOf(page, name), () => tileOf(page, name)]),
+        ['Custom', () => customTile(page), () => customTile(page)],
+      ];
+      for (const [name, target, control] of cases) {
+        await target().scrollIntoViewIfNeeded();
+        await target().hover();
+        await expect.poll(() => page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+        ), name).toBe(true);
+        const controlBox = (await control().boundingBox())!;
+        const ring = { left: controlBox.x - 4, top: controlBox.y - 4, right: controlBox.x + controlBox.width + 4, bottom: controlBox.y + controlBox.height + 4 };
+        const { tooltip, arrow, place } = await page.evaluate(() => {
+          const t = [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].find((el) => getComputedStyle(el).visibility === 'visible')!;
+          const b = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+          return { tooltip: b(t.getBoundingClientRect()), arrow: b(t.querySelector('.react-tooltip-arrow')!.getBoundingClientRect()), place: t.className.match(/react-tooltip__place-(\w+)/)![1] };
+        });
+        expect(['top', 'bottom'], name).toContain(place);
+        expect(intersects(tooltip, ring), `${name}: ${JSON.stringify({ tooltip, ring })}`).toBe(false);
+        expect(intersects(arrow, ring), `${name}: ${JSON.stringify({ arrow, ring })}`).toBe(false);
+        await page.mouse.move(1, 1);
+      }
+    });
+  }
+
+  for (const size of SIZES) {
+    test(`falls back below a control at the top of the screen, still clear of its focus ring: ${size.width} px`, async ({ page }) => {
+      await page.setViewportSize(size);
+      await useKeyboard(page);
+      // Room to scroll any control to the top of the screen
+      await page.evaluate(() => (document.body.style.paddingBottom = '200vh'));
+      for (const [name, control, ringOf] of [
+        ['About Material', aboutMaterial(page), aboutMaterial(page)],
+        ['Show Grid:', toggle(page, 'Show Grid:'), toggle(page, 'Show Grid:')],
+        ['Dark Stela', preset(page, 'Dark Stela'), tileOf(page, 'Dark Stela')],
+        ['Custom', customTile(page), customTile(page)],
+      ] as const) {
+        await page.mouse.move(1, 1);
+        await page.keyboard.press('Escape');
+        // So its focus below is a new one, which shows its tooltip
+        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        // The control's ring box 4 px below the top of the screen, before its focus: no room above it
+        await ringOf.evaluate((element) => window.scrollBy(0, element.getBoundingClientRect().top - 8));
+        expect(await ringOf.evaluate((element) => element.getBoundingClientRect().top), name).toBeCloseTo(8, 0);
+        await control.focus();
+        await expect.poll(async () => (await measureFocused(page).catch(() => null))?.place, name).toBe('bottom');
+        await expect.poll(() => page.evaluate(() =>
+          [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => ['0.9', '1'].includes(getComputedStyle(t).opacity))
+        )).toBe(true);
+        const m = await measureFocused(page);
+        expect(intersects(m.tooltip, m.ring), `${name}: ${JSON.stringify(m)}`).toBe(false);
+        expect(intersects(m.arrow, m.ring), `${name}: ${JSON.stringify(m)}`).toBe(false);
+        expect(m.tooltip.right, name).toBeLessThanOrEqual(m.screen.width);
+        expect(m.tooltip.left, name).toBeGreaterThanOrEqual(0);
+      }
+    });
+  }
+
+  test('shifts a tooltip sideways to stay on screen, rather than flipping it beside its anchor: About Material at 320 px', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await useKeyboard(page);
+    await aboutMaterial(page).focus();
+    await expectShownAlone(page, 'The glyph and background colours of the stela, in the viewer and in SVG and PNG exports. Choose a preset, or Custom to pick your own.');
+    const { place, tooltip, anchor } = await page.evaluate(() => {
+      const t = document.querySelector('[role="tooltip"].react-tooltip__show')!;
+      const a = document.querySelector('[data-material-hint-button] [data-hint-icon]')!.getBoundingClientRect();
+      const r = t.getBoundingClientRect();
+      return { place: t.className.match(/react-tooltip__place-(\w+)/)![1], tooltip: { left: r.left, right: r.right }, anchor: { centre: a.left + a.width / 2 } };
+    });
+    // Above, or below where there is no room above (the long hint near the top of the screen), never beside
+    expect(['top', 'bottom']).toContain(place);
+    // Not centred on its anchor: shifted to stay 5 px inside the screen
+    expect(Math.abs((tooltip.left + tooltip.right) / 2 - anchor.centre)).toBeGreaterThan(5);
+    expect(tooltip.left).toBeGreaterThanOrEqual(5 - 0.5);
+  });
+
+  /**
+   * The arrow in each of react-tooltip's four placements, in the shown tooltip: placed as react-tooltip
+   * places it (its place class, which turns it, and its inline offset: the arrow's centre on the box's
+   * edge, 3 px beyond it, as react-tooltip computes for an 8 px arrow and no border prop; along the
+   * edge, where it was shown for top and bottom, centred for left and right). The middleware gives top
+   * or bottom only: left and right are set here, so the arrow's look is known for all four. Measured
+   * with the arrow's class and again without its added classes, in one task, so nothing re-renders
+   * between; then restored
+   */
+  const ARROW_CLASSES = ['forced-colors:border-r', 'forced-colors:border-b', 'forced-colors:border-[CanvasText]'];
+  const measureArrowPlacements = (page: Page) =>
+    page.evaluate((added) => {
+      const tooltip = [...document.querySelectorAll<HTMLElement>('[role="tooltip"]')].find(
+        (t) => getComputedStyle(t).visibility === 'visible' && t.classList.contains('react-tooltip__show')
+      )!;
+      const arrow = tooltip.querySelector<HTMLElement>('.react-tooltip-arrow')!;
+      const placeClass = [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!;
+      const shownPlace = placeClass.replace('react-tooltip__place-', '');
+      const shownStyle = arrow.getAttribute('style') ?? '';
+      const shownLeft = arrow.style.left;
+      const box = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+      const STATIC: Record<string, 'bottom' | 'top' | 'right' | 'left'> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+      const measure = () => {
+        const style = getComputedStyle(arrow);
+        const side = (s: 'Top' | 'Right' | 'Bottom' | 'Left') => ({
+          width: style.getPropertyValue(`border-${s.toLowerCase()}-width`),
+          style: style.getPropertyValue(`border-${s.toLowerCase()}-style`),
+          colour: style.getPropertyValue(`border-${s.toLowerCase()}-color`),
+        });
+        // The corner where the right and bottom edges meet, from the arrow's centre, as turned
+        const m = new DOMMatrix(style.transform);
+        // (+ 0: a rounded -0 as 0)
+        const corner = { x: Math.round(m.a * 4 + m.c * 4) + 0, y: Math.round(m.b * 4 + m.d * 4) + 0 };
+        return {
+          rect: box(arrow.getBoundingClientRect()),
+          size: { width: arrow.offsetWidth, height: arrow.offsetHeight },
+          borders: { top: side('Top'), right: side('Right'), bottom: side('Bottom'), left: side('Left') },
+          corner,
+        };
+      };
+      const results = (['top', 'bottom', 'left', 'right'] as const).map((place) => {
+        const current = [...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!;
+        tooltip.classList.replace(current, `react-tooltip__place-${place}`);
+        arrow.style.left = place === 'top' || place === 'bottom' ? shownLeft : '';
+        arrow.style.top = place === 'left' || place === 'right' ? `${tooltip.clientHeight / 2 - 4}px` : '';
+        arrow.style.right = '';
+        arrow.style.bottom = '';
+        arrow.style[STATIC[place]] = '-3px';
+        const withClass = measure();
+        arrow.classList.remove(...added);
+        const without = measure();
+        arrow.classList.add(...added);
+        return { place, withClass, without, tooltip: box(tooltip.getBoundingClientRect()) };
+      });
+      // Restored as shown
+      tooltip.classList.replace([...tooltip.classList].find((c) => c.startsWith('react-tooltip__place-'))!, placeClass);
+      arrow.setAttribute('style', shownStyle);
+      return { shownPlace, arrowClasses: [...arrow.classList], results };
+    }, ARROW_CLASSES);
+
+  /** For each placement, the arrow's outward direction and the edge of the box it points beyond */
+  const OUTWARD = {
+    top: { corner: { x: 0, y: 6 }, beyond: (a: Box, t: Box) => a.bottom - t.bottom },
+    bottom: { corner: { x: 0, y: -6 }, beyond: (a: Box, t: Box) => t.top - a.top },
+    left: { corner: { x: 6, y: 0 }, beyond: (a: Box, t: Box) => a.right - t.right },
+    right: { corner: { x: -6, y: 0 }, beyond: (a: Box, t: Box) => t.left - a.left },
+  } as const;
+
+  for (const mode of MODES) {
+    for (const size of [SIZES[0], SIZES[3]]) {
+      test(`borders the tooltips’ arrow in forced colours only, in all four placements, unchanged in size and place: ${size.width} px, ${mode.name}`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: mode.colorScheme, forcedColors: mode.forcedColors });
+        await page.setViewportSize(size);
+        await page.goto('./');
+        await useKeyboard(page);
+        const system = mode.forcedColors === 'active' ? await systemColours(page) : null;
+        for (const [name, control] of [
+          ['Show Grid: hint', toggle(page, 'Show Grid:')],
+          ['Dark Stela preset', preset(page, 'Dark Stela')],
+        ] as const) {
+          await control.focus();
+          await expect.poll(() => page.evaluate(() =>
+            [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some((t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity))
+          ), name).toBe(true);
+          const { shownPlace, arrowClasses, results } = await measureArrowPlacements(page);
+          // Both tooltip systems: react-tooltip's arrow with the shared class
+          expect(arrowClasses, name).toEqual(expect.arrayContaining(['react-tooltip-arrow', ...ARROW_CLASSES]));
+          expect(['top', 'bottom'], name).toContain(shownPlace);
+          for (const { place, withClass, without, tooltip } of results) {
+            const label = `${name}, ${place}`;
+            const { right, bottom, top, left } = withClass.borders;
+            // No border is 0 px wide (the base styles make every border solid, 0 px wide)
+            if (system) {
+              // Its two outer edges: 1 px, solid, CanvasText; the edges inside the box none
+              for (const edge of [right, bottom]) expect(edge, label).toEqual({ width: '1px', style: 'solid', colour: system.text });
+              for (const edge of [top, left]) expect(edge.width, label).toBe('0px');
+            } else {
+              // No border added outside forced colours
+              for (const edge of [top, right, bottom, left]) expect(edge.width, label).toBe('0px');
+            }
+            // The bordered corner points away from the box, beyond its edge
+            expect(withClass.corner, label).toEqual(OUTWARD[place].corner);
+            expect(OUTWARD[place].beyond(withClass.rect, tooltip), label).toBeGreaterThan(3);
+            // The class neither resizes nor moves the arrow
+            expect(withClass.size, label).toEqual({ width: 8, height: 8 });
+            expect(withClass.size, label).toEqual(without.size);
+            expect(withClass.rect, label).toEqual(without.rect);
+          }
+        }
+      });
+    }
+  }
 });
 
 test.describe('export filenames', () => {
@@ -2160,11 +2986,18 @@ test.describe('screen-only tier guides', () => {
   test('are off by default, in the settings panel, and each stays on after a reload on its own', async ({ page }) => {
     await showNumber(page, FIVE_TIERS);
     const guidesGroup = settingsPanel(page).getByRole('group', { name: 'Viewer guides' });
-    await expect(guidesGroup.getByRole('switch')).toHaveCount(2);
+    // Corrected in UI-15 (stale since UI-10, which added the third switch, Show Tier Annotations):
+    // the group holds the three viewer-guide switches, in this order, and no other
+    const guideSwitches = guidesGroup.getByRole('switch');
+    await expect(guideSwitches).toHaveCount(3);
+    for (const [i, name] of ['Show Place Tier Guides:', 'Show Dividing Hairlines:', 'Show Tier Annotations:'].entries()) {
+      await expect(guideSwitches.nth(i)).toHaveAccessibleName(name);
+    }
     await expect(guidesGroup.getByText('Shown on screen only, not included in exports.')).toBeVisible();
     await expect(viewerCard(page).getByRole('switch')).toHaveCount(0);
     await expect(bandsSwitch(page)).toHaveAttribute('aria-checked', 'false');
     await expect(hairlinesSwitch(page)).toHaveAttribute('aria-checked', 'false');
+    await expect(guideSwitches.nth(2)).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('[data-place-tier-guides], [data-tier-hairlines]')).toHaveCount(0);
 
     await bandsSwitch(page).click();

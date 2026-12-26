@@ -182,3 +182,103 @@ test('follows the band’s height and sticky state as the screen is resized', as
   await expect.poll(async () => (await layout(page)).bandPosition).toBe('sticky');
   await expect.poll(paddingMatchesBand).toBe(true);
 });
+
+/*
+ * The dialog's hints (UI-15 S7-CP2 corrections): placed by the shared middleware, above their
+ * anchors or below when there is no room above, never beside them, and kept clear of the focused
+ * control's focus ring, at four widths, in light, dark and forced colours, where the tooltip is
+ * opaque, with a system-colour border, surface and text.
+ */
+test.describe('Custom Material dialog hints: placement (UI-15 S7-CP2 corrections)', () => {
+  type Box = { left: number; top: number; right: number; bottom: number };
+  const intersects = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  const MODES = [
+    { name: 'light', colorScheme: 'light', forcedColors: 'none' },
+    { name: 'dark', colorScheme: 'dark', forcedColors: 'none' },
+    { name: 'forced colours', colorScheme: 'light', forcedColors: 'active' },
+  ] as const;
+  const SIZES: readonly Size[] = [
+    { width: 320, height: 640 },
+    { width: 375, height: 667 },
+    { width: 768, height: 1024 },
+    { width: 1280, height: 800 },
+  ];
+
+  for (const mode of MODES) {
+    for (const size of SIZES) {
+      test(`keeps every dialog hint above or below its control, clear of its focus ring: ${size.width} px, ${mode.name}`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: mode.colorScheme, forcedColors: mode.forcedColors });
+        const dialog = await openDialog(page, size);
+        // Keyboard use first, so a script's focus is shown (`:focus-visible`)
+        await page.keyboard.press('Tab');
+        const system = await page.evaluate(() => {
+          const probe = document.createElement('div');
+          probe.style.cssText = 'background: Canvas; color: CanvasText; position: fixed;';
+          document.body.append(probe);
+          const colours = { background: getComputedStyle(probe).backgroundColor, text: getComputedStyle(probe).color };
+          probe.remove();
+          return colours;
+        });
+        const controls = [
+          ['Random colours', dialog.getByRole('button', { name: 'Random colours' })],
+          ['Adjust to meet contrast', dialog.getByRole('switch', { name: 'Adjust to meet contrast' })],
+          ...(['Glyph colour', 'Background colour'] as const).flatMap((group) =>
+            (['Hue', 'Saturation', 'Brightness'] as const).map(
+              (channel) => [`${group} ${channel}`, dialog.getByRole('group', { name: group }).getByRole('slider', { name: channel })] as const
+            )
+          ),
+        ] as const;
+        const failures: string[] = [];
+        for (const [name, control] of controls) {
+          await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+          await control.focus();
+          await expect
+            .poll(() =>
+              page.evaluate(() =>
+                [...document.querySelectorAll('[role="tooltip"].react-tooltip__show')].some(
+                  (t) => getComputedStyle(t).visibility === 'visible' && ['0.9', '1'].includes(getComputedStyle(t).opacity)
+                )
+              ), name)
+            .toBe(true);
+          const m = await page.evaluate(() => {
+            const box = (r: DOMRect) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+            const tooltip = [...document.querySelectorAll<HTMLElement>('[role="tooltip"].react-tooltip__show')].find(
+              (t) => getComputedStyle(t).visibility === 'visible'
+            )!;
+            const active = document.activeElement as HTMLElement;
+            const style = getComputedStyle(active);
+            const grow = style.outlineStyle === 'none' ? 0 : parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+            const r = active.getBoundingClientRect();
+            const t = getComputedStyle(tooltip);
+            return {
+              place: tooltip.className.match(/react-tooltip__place-(\w+)/)![1],
+              tooltip: box(tooltip.getBoundingClientRect()),
+              arrow: box(tooltip.querySelector('.react-tooltip-arrow')!.getBoundingClientRect()),
+              ring: { left: r.left - grow, top: r.top - grow, right: r.right + grow, bottom: r.bottom + grow },
+              outline: { style: style.outlineStyle, width: parseFloat(style.outlineWidth), focusVisible: active.matches(':focus-visible') },
+              opacity: t.opacity,
+              border: { style: t.borderTopStyle, width: parseFloat(t.borderTopWidth) },
+              colours: { background: t.backgroundColor, text: t.color },
+              screen: { width: innerWidth, height: innerHeight },
+            };
+          });
+          const boxes = JSON.stringify({ tooltip: m.tooltip, arrow: m.arrow, ring: m.ring });
+          if (!['top', 'bottom'].includes(m.place)) failures.push(`${name}: placed ${m.place}`);
+          if (intersects(m.tooltip, m.ring)) failures.push(`${name}: tooltip over the focus ring ${boxes}`);
+          if (intersects(m.arrow, m.ring)) failures.push(`${name}: arrow over the focus ring ${boxes}`);
+          if (m.tooltip.left < 0 || m.tooltip.right > m.screen.width || m.tooltip.top < 0 || m.tooltip.bottom > m.screen.height) {
+            failures.push(`${name}: off screen ${JSON.stringify(m.tooltip)}`);
+          }
+          expect(m.outline, name).toEqual({ style: 'solid', width: 2, focusVisible: true });
+          if (mode.forcedColors === 'active') {
+            expect(m.opacity, name).toBe('1');
+            expect(m.border.style, name).toBe('solid');
+            expect(m.border.width, name).toBeGreaterThanOrEqual(1);
+            expect(m.colours, name).toEqual(system);
+          }
+        }
+        expect(failures).toEqual([]);
+      });
+    }
+  }
+});

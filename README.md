@@ -80,7 +80,6 @@ This will build the app and deploy it to GitHub Pages using the `gh-pages` packa
 * TypeScript
 * Vite
 * Tailwind CSS
-* React Colorful
 * React Date Picker
 * React Hot Toast
 * React Tooltip

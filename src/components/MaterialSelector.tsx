@@ -1,10 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Tooltip, type TooltipRefProps } from "react-tooltip";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import {
   findMaterialPreset,
   formatHexColor,
-  isMaterial,
   MATERIAL_PRESETS,
   type Material,
   type MaterialPreset,
@@ -12,16 +11,23 @@ import {
 } from "@utils/materials";
 import { Check } from "@components/icons/Check";
 import CustomMaterialDialog from "@components/CustomMaterialDialog";
-import { isFocusVisible, TOOLTIP_CLASS } from "@hooks/useHintTooltip";
+import HintIcon from "@components/inputs/HintIcon";
+import {
+  dismissAllTooltips,
+  HOVER_TARGET,
+  isFocusVisible,
+  isHoverSuppressed,
+  suppressHoverUnderPointer,
+  TOOLTIP_ARROW_CLASS,
+  TOOLTIP_CLASS,
+  TOOLTIP_MIDDLEWARES,
+  useTooltipOwner,
+  type HintTooltip,
+} from "@hooks/useHintTooltip";
+import { SETTINGS_HINTS } from "@constants/settingsHints";
 
 /** What the Custom tile's tooltip and description say while a preset is current (CP3c) */
 const CUSTOM_INVITATION = "Create your own stela colours";
-/**
- * ...and while the applied colours are translucent. Since S5b's CP4 removed the panel's colour
- * pickers, no control sets such colours, and a saved translucent pair is not restored: kept,
- * defensively, while the context still accepts them (until S5c removes that runtime path)
- */
-const CUSTOM_TRANSLUCENT = "Custom colours with transparency";
 
 /**
  * A material's two colours as exact hex, each on its own labelled line: the content of the presets'
@@ -68,12 +74,10 @@ const presetOfTile = (tile: Element | null) =>
 
 /**
  * What the Custom tile's tooltip and description say, from the applied colours alone: the custom
- * pair's colours; the invitation while a preset is current; or, for translucent colours, which no
- * material can have, that they are translucent
+ * pair's colours, or the invitation while a preset is current
  */
 function CustomTileText({ applied, isCustom }: { applied: Material; isCustom: boolean }) {
   if (!isCustom) return <>{CUSTOM_INVITATION}</>;
-  if (!isMaterial(applied)) return <>{CUSTOM_TRANSLUCENT}</>;
   return <MaterialColours background={applied.background} glyph={applied.glyph} />;
 }
 
@@ -120,7 +124,7 @@ function SelectedCheck() {
  * UI-15 S3: the material selector. The four presets are native radios: arrow keys move between
  * them and choosing one applies both of its colours with setMaterial, saved as usual. The checked
  * preset is derived from the current colour pair alone, by exact match (findMaterialPreset), so
- * no preset name is kept or saved; a pair that matches none, translucent ones included, is Custom.
+ * no preset name is kept or saved; a pair that matches none is Custom.
  *
  * The Custom tile is a button, not a radio, outside the radio group, so the arrow keys never
  * reach or trigger it (UI-15 S5b). It opens the Custom Material dialog, and shows when the current
@@ -147,27 +151,78 @@ function SelectedCheck() {
  * focus change within 50 ms of the previous one, so fast arrow keys (or Tab straight after another
  * focus change) left it closed, or showing the previous preset's colours beside the focused one.
  * The latest hover or focus wins; leaving one shows the other, if any, or closes the tooltip.
+ *
+ * It takes part in the page's one-tooltip rule (useTooltipOwner, UI-15 S7-CP2): showing it
+ * dismisses another tooltip, such as a settings hint, and another tooltip shown dismisses it, until
+ * its next hover or focus. Opening the dialog dismisses every tooltip first, so the dialog's first
+ * Escape is never taken by a hint left open on the page. As the hints' (UI-15 S7-CP2 corrections),
+ * a dismissed tooltip is hidden at once, not faded, and one opened again while its previous close
+ * is still fading is kept (useHintTooltip). Opening the dialog also suppresses hover on the tiles
+ * and hint areas under the pointer (suppressHoverUnderPointer), until the pointer leaves them, so
+ * the browser's hover events after the dialog closes, for a pointer that has not moved, reopen none.
+ *
+ * Given the settings panel's hint tooltip (`hint`, S7-CP2), the legend has an information button
+ * after "Material": its keyboard focus and its activation show the Material hint, which hovering the
+ * label or button shows too. The group's name stays "Material" alone (aria-labelledby), and the
+ * button, named "About Material", is described by the hint's text, in the page. The tooltip is
+ * anchored on the button's icon, hidden from assistive technology, so react-tooltip does not
+ * describe the button a second time. The radios never show it.
  */
-export default function MaterialSelector() {
+export default function MaterialSelector({ hint }: { hint?: { tooltip: HintTooltip; describedBy: string } }) {
   const { backgroundColor, glyphColor, setMaterial } = useDisplaySettings();
   const name = useId();
   const tooltipId = useId();
   const descriptionId = (preset: MaterialPreset) => `${name}-${preset.id}-colours`;
-  // Never throws: a translucent runtime colour (which the context still accepts until S5c, though
-  // no control sets one since CP4) simply matches no preset
+  // The applied material: always opaque, as the context only takes materials (UI-15 S5c)
   const applied = { background: backgroundColor, glyph: glyphColor };
   const current = findMaterialPreset(applied);
   const isCustom = current === null;
 
   const customDescriptionId = `${name}-custom-colours`;
+  const materialLabelId = `${name}-label`;
 
   const tooltipRef = useRef<TooltipRefProps>(null);
   // The tiles under the pointer and holding keyboard focus, if any
   const hovered = useRef<TileId | null>(null);
   const focused = useRef<TileId | null>(null);
+  /** The tile the tooltip was last shown for, null once closed (UI-15 S7-CP2 corrections) */
+  const shownTile = useRef<TileId | null>(null);
+  /** Set by a dismissal, until the tooltip is shown again: it is hidden at once, not faded */
+  const [tooltipDismissed, setTooltipDismissed] = useState(false);
+  // Dismissed when another tooltip is shown: forgets all three, so it stays closed until the next ones
+  const tooltipOwner = useTooltipOwner(() => {
+    hovered.current = null;
+    focused.current = null;
+    shownTile.current = null;
+    setTooltipDismissed(true);
+    tooltipRef.current?.close();
+  });
+  const openTooltipFor = useCallback(
+    (id: TileId) => tooltipRef.current?.open({ anchorSelect: `[data-tooltip-id="${tooltipId}"][data-material-tooltip-anchor="${id}"]` }),
+    [tooltipId]
+  );
+  /**
+   * React-tooltip's afterHide: reopens a tooltip opened again while its previous close was still
+   * fading, whose fade's end then unmounted it, as the hints' (useHintTooltip). Its render function
+   * reads the applied colours as they are now. Reads refs only
+   */
+  const recoverLostOpen = useCallback(() => {
+    const id = shownTile.current;
+    if (!id || !tooltipOwner.isActive()) return;
+    openTooltipFor(id);
+  }, [tooltipOwner, openTooltipFor]);
   const showTooltipFor = (id: TileId | null) => {
-    if (id) tooltipRef.current?.open({ anchorSelect: `[data-tooltip-id="${tooltipId}"][data-material-tooltip-anchor="${id}"]` });
-    else tooltipRef.current?.close();
+    if (id) {
+      if (tooltipOwner.claim()) {
+        shownTile.current = id;
+        setTooltipDismissed(false);
+        openTooltipFor(id);
+      }
+    } else {
+      shownTile.current = null;
+      tooltipRef.current?.close();
+      tooltipOwner.release();
+    }
   };
 
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -178,7 +233,14 @@ export default function MaterialSelector() {
    * dialog.close() performs before the `close` event reaches closeDialog, nor closeDialog's
    */
   const dialogSession = useRef(false);
+  /** Ends the hover suppression started as the dialog opened, while it is open */
+  const endHoverSuppression = useRef<(() => void) | null>(null);
   const openDialog = () => {
+    // Synchronously, before the dialog opens: a hint left open (by a hover the inert page no longer
+    // ends) would otherwise take the dialog's first Escape
+    dismissAllTooltips();
+    endHoverSuppression.current?.();
+    endHoverSuppression.current = suppressHoverUnderPointer();
     dialogSession.current = true;
     hovered.current = null;
     focused.current = null;
@@ -186,6 +248,8 @@ export default function MaterialSelector() {
     setDialogOpen(true);
   };
   const closeDialog = () => {
+    endHoverSuppression.current?.();
+    endHoverSuppression.current = null;
     setDialogOpen(false);
     try {
       customButtonRef.current?.focus();
@@ -194,18 +258,47 @@ export default function MaterialSelector() {
     }
   };
 
-  // Escape closes the tooltip wherever focus is, without moving focus or the pointer
+  // Escape closes the tooltip wherever focus is, without moving focus or the pointer. Also within
+  // the 10 ms before an open() shows it (shownTile), so no afterHide reopens it after an Escape
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && tooltipRef.current?.isOpen) tooltipRef.current.close();
+      if (event.key === "Escape" && (shownTile.current || tooltipRef.current?.isOpen)) {
+        shownTile.current = null;
+        tooltipRef.current?.close();
+        tooltipOwner.release();
+      }
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, []);
+  }, [tooltipOwner]);
+  // Unmounted with the dialog open: its pointer listeners are removed
+  useEffect(() => () => endHoverSuppression.current?.(), []);
 
   return (
-    <fieldset className="space-y-2">
-      <legend className="text-sm text-fg-muted">Material</legend>
+    <fieldset className="space-y-2" aria-labelledby={hint ? materialLabelId : undefined}>
+      <legend className="text-sm text-fg-muted">
+        {hint ? (
+          // The hover area: the label and the button, never the tiles
+          <span className="inline-flex items-center gap-1" {...hint.tooltip.hoverArea("material", SETTINGS_HINTS.material)}>
+            <span id={materialLabelId}>Material</span>
+            {/* At least 24 × 24 px to press, its negative margin keeping the legend's line height */}
+            <button
+              type="button"
+              aria-label="About Material"
+              aria-describedby={hint.describedBy}
+              data-material-hint-button
+              data-tooltip-clearance=""
+              {...hint.tooltip.focusTarget("material", SETTINGS_HINTS.material)}
+              {...hint.tooltip.clickTarget("material", SETTINGS_HINTS.material)}
+              className="-m-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-surface-hover focus-ring"
+            >
+              <HintIcon anchor={hint.tooltip.anchor("material")} />
+            </button>
+          </span>
+        ) : (
+          "Material"
+        )}
+      </legend>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(4.25rem,1fr))] gap-2">
         {MATERIAL_PRESETS.map((preset) => {
           const checked = current?.id === preset.id;
@@ -216,11 +309,15 @@ export default function MaterialSelector() {
               data-material-current={checked || undefined}
               data-tooltip-id={tooltipId}
               data-material-tooltip-anchor={preset.id}
-              onMouseEnter={() => {
+              data-tooltip-clearance=""
+              {...HOVER_TARGET}
+              onMouseEnter={(event) => {
+                if (isHoverSuppressed(event.currentTarget, "enter")) return;
                 hovered.current = preset.id;
                 showTooltipFor(preset.id);
               }}
-              onMouseLeave={() => {
+              onMouseLeave={(event) => {
+                if (isHoverSuppressed(event.currentTarget, "leave")) return;
                 hovered.current = null;
                 showTooltipFor(focused.current);
               }}
@@ -262,11 +359,15 @@ export default function MaterialSelector() {
           data-material-current={isCustom || undefined}
           aria-describedby={customDescriptionId}
           onClick={openDialog}
-          onMouseEnter={() => {
+          data-tooltip-clearance=""
+          {...HOVER_TARGET}
+          onMouseEnter={(event) => {
+            if (isHoverSuppressed(event.currentTarget, "enter")) return;
             hovered.current = "custom";
             showTooltipFor("custom");
           }}
-          onMouseLeave={() => {
+          onMouseLeave={(event) => {
+            if (isHoverSuppressed(event.currentTarget, "leave")) return;
             hovered.current = null;
             showTooltipFor(focused.current);
           }}
@@ -287,10 +388,9 @@ export default function MaterialSelector() {
         >
           {/* The tooltip's anchor: hidden from assistive technology, as the button is described
               by the same text already. The applied custom pair, as the presets show theirs;
-              otherwise (a preset, or translucent runtime colours, which no control sets since
-              S5b's CP4) the neutral placeholder */}
+              otherwise (a preset) the neutral placeholder */}
           <span aria-hidden="true" data-tooltip-id={tooltipId} data-material-tooltip-anchor="custom" className="block w-full">
-            {isCustom && isMaterial(applied) ? (
+            {isCustom ? (
               <MaterialSwatch material={applied} />
             ) : (
               <span aria-hidden="true" className="block h-9 w-full rounded border border-dashed border-line-strong bg-well" />
@@ -319,9 +419,11 @@ export default function MaterialSelector() {
         ref={tooltipRef}
         id={tooltipId}
         imperativeModeOnly
-        className={TOOLTIP_CLASS}
+        className={tooltipDismissed ? `${TOOLTIP_CLASS} invisible` : TOOLTIP_CLASS}
+        classNameArrow={TOOLTIP_ARROW_CLASS}
         place="top"
-        offset={6}
+        middlewares={TOOLTIP_MIDDLEWARES}
+        afterHide={recoverLostOpen}
         render={({ activeAnchor }) => {
           if (activeAnchor?.getAttribute("data-material-tooltip-anchor") === "custom") {
             return <CustomTileText applied={applied} isCustom={isCustom} />;

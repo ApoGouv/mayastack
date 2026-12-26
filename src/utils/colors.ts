@@ -22,8 +22,10 @@ export function serializeRgbaColor({ r, g, b, a }: RgbaColor): string {
 
 /**
  * Reads a stored colour, or returns null if it is not exactly a valid one: JSON for an object
- * with only the fields r, g and b, integers from 0 to 255, and a, a number from 0 to 1, as the
- * colour picker produces. Anything else is rejected rather than clamped or rounded.
+ * with only the fields r, g and b, integers from 0 to 255, and a, a number from 0 to 1: the stored
+ * format. Any alpha is read, so that a translucent pair saved by an earlier version, when the
+ * colour pickers could set one, is recognised and rejected as a pair (readSavedMaterial). Anything
+ * else is rejected rather than clamped or rounded.
  *
  * @param stored - The stored text, or null if nothing is stored
  */
@@ -47,23 +49,4 @@ export function parseRgbaColor(stored: string | null): RgbaColor | null {
   const { r, g, b, a } = value as Record<string, unknown>;
   if (!isChannel(r) || !isChannel(g) || !isChannel(b) || !isAlpha(a)) return null;
   return { r, g, b, a };
-}
-
-export function getReadableTextColor({ r, g, b, a }: RgbaColor): string {
-  if (a === 0) return '#000'; // Transparent → black text by default
-
-  // Normalize RGB to [0,1]
-  const [R, G, B] = [r, g, b].map((v) => {
-    const c = v / 255;
-    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  });
-
-  // Luminance formula
-  const luminance = 0.2126 * R + 0.7152 * G + 0.0722 * B;
-
-  // Contrast with white and black
-  const contrastWithWhite = 1.05 / (luminance + 0.05);
-  const contrastWithBlack = (luminance + 0.05) / 0.05;
-
-  return contrastWithWhite > contrastWithBlack ? '#fff' : '#000';
 }

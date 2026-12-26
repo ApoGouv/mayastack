@@ -6,11 +6,10 @@ import type { Material } from '@utils/materials';
  * background and glyph colors, along with their setters.
  */
 export interface DisplaySettingsContextType {
-  // Color settings
+  // Color settings: the applied material's colours, always opaque (an alpha of 1). They start
+  // from a material and change only through setMaterial (UI-15 S5c)
   backgroundColor: RgbaColor;
-  setBackgroundColor: (color: RgbaColor) => void;
   glyphColor: RgbaColor;
-  setGlyphColor: (color: RgbaColor) => void;
   // Both colours as one opaque material, saved with an alpha of 1. Throws a RangeError for an
   // invalid material (a channel that is not a whole number from 0 to 255), changing nothing.
   setMaterial: (material: Material) => void;

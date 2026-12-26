@@ -207,9 +207,11 @@ describe('MaterialSelector (UI-15 S3)', () => {
     expect(localStorage.getItem(GLYPH_COLOR_KEY)).toBe(PRESETS[1].glyph);
   });
 
+  // Changed in UI-15 S5c: the colour is changed with setMaterial (setBackgroundColor was removed),
+  // Limestone's glyph kept beside a background no preset has
   it('becomes Custom when one colour is changed to match no preset, and a preset can be chosen again', () => {
     renderPanel();
-    act(() => settings.setBackgroundColor({ r: 255, g: 255, b: 255, a: 1 }));
+    act(() => settings.setMaterial({ background: { r: 255, g: 255, b: 255 }, glyph: settings.glyphColor }));
     expect(checkedNames()).toEqual([]);
     expect(isCustomCurrent()).toBe(true);
 
@@ -218,13 +220,8 @@ describe('MaterialSelector (UI-15 S3)', () => {
     expect(isCustomCurrent()).toBe(false);
   });
 
-  it('shows translucent runtime colours as Custom, without throwing', () => {
-    renderPanel();
-    // Limestone's own background, translucent: never read as Limestone
-    expect(() => act(() => settings.setBackgroundColor({ r: 250, g: 248, b: 245, a: 0.5 }))).not.toThrow();
-    expect(checkedNames()).toEqual([]);
-    expect(isCustomCurrent()).toBe(true);
-  });
+  // Retired in UI-15 S5c: "shows translucent runtime colours as Custom, without throwing": no
+  // colour can be set translucent any more (setBackgroundColor and setGlyphColor were removed)
 
   it('keeps the selection, and writes no colour, when the theme changes', () => {
     savePair(PRESETS[1].background, PRESETS[1].glyph);
@@ -377,9 +374,12 @@ describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
 
   // Changed deliberately in UI-15 S5b (CP3c): the Custom tile now has the shared tooltip and a
   // description (it had neither, as "gives the Custom button no tooltip and no description")
+  // Changed deliberately in UI-15 S7-CP2: the group also holds the Material hint's icon, an anchor
+  // of the panel's hint tooltip, not of this one, so the anchors are found by this tooltip's id
   it('anchors the shared tooltip on the four preset tiles and inside the Custom tile, adding no Tab stop', () => {
     renderPanel();
-    const anchors = [...materialGroup().querySelectorAll('[data-tooltip-id]')];
+    const tooltipId = tileOf('Limestone').getAttribute('data-tooltip-id')!;
+    const anchors = [...materialGroup().querySelectorAll(`[data-tooltip-id="${tooltipId}"]`)];
     expect(anchors.map((el) => el.getAttribute('data-material-tooltip-anchor'))).toEqual([
       'limestone',
       'dark-stela',
@@ -397,7 +397,6 @@ describe('MaterialSelector: the presets’ colour tooltips (UI-15 S3)', () => {
 
 describe('MaterialSelector: the Custom tile’s tooltip and description (UI-15 S5b, CP3c)', () => {
   const INVITATION = 'Create your own stela colours';
-  const TRANSLUCENT = 'Custom colours with transparency';
   const tooltip = () => screen.queryByRole('tooltip');
   /**
    * Waits until the tooltip is shown with this text, not only rendered: react-tooltip shows it 10 ms
@@ -460,16 +459,18 @@ describe('MaterialSelector: the Custom tile’s tooltip and description (UI-15 S
     expect(document.activeElement).toBe(customTile());
   });
 
-  it('follows the applied colours: a preset chosen, then translucent colours', async () => {
+  // Changed in UI-15 S5c: after the preset, another custom pair, in place of translucent colours,
+  // which can no longer be set (their "Custom colours with transparency" text was removed)
+  it('follows the applied colours: a preset chosen, then another custom pair', async () => {
     savePair('{"r":0,"g":0,"b":0,"a":1}', '{"r":255,"g":255,"b":255,"a":1}');
     renderPanel();
     fireEvent.click(within(materialGroup()).getByRole('radio', { name: 'Dark Stela' }));
     expect(textOf(description())).toBe(INVITATION);
-    act(() => settings.setBackgroundColor({ r: 20, g: 40, b: 90, a: 0.5 }));
+    act(() => settings.setMaterial({ background: { r: 20, g: 40, b: 90 }, glyph: { r: 255, g: 255, b: 255 } }));
     expect(isCustomCurrent()).toBe(true);
-    expect(textOf(description())).toBe(TRANSLUCENT);
+    expect(textOf(description())).toBe('Glyphs: #FFFFFF Background: #14285A');
     fireEvent.mouseEnter(customTile());
-    await vi.waitFor(() => expect(tooltip()?.textContent).toBe(TRANSLUCENT));
+    await shownWith('Glyphs: #FFFFFF Background: #14285A');
   });
 
   it('keeps the presets’ tooltips beside it: the latest hover wins', async () => {
@@ -546,11 +547,150 @@ describe('MaterialSelector: the Custom tile’s swatch of the applied custom pai
     expect(customPlaceholder()).not.toBeNull();
   });
 
-  it('keeps the placeholder for translucent runtime colours, which are Custom but no material', () => {
+  // Retired in UI-15 S5c: "keeps the placeholder for translucent runtime colours, which are Custom
+  // but no material": no colour can be set translucent any more, so Custom is always a material
+});
+
+/*
+ * React-tooltip's lost reopen, through the presets' tooltip (UI-15 S7-CP2 corrections): closed,
+ * then opened again before its fade has ended, while the fade's end (its `transitionend`, or
+ * react-tooltip's fallback timer) arrives within the 10 ms before open() shows it. Timing is
+ * controlled with fake timeouts alone; the fade's end is dispatched.
+ */
+describe('MaterialSelector: a reopen during the tooltip’s fade (UI-15 S7-CP2 corrections)', () => {
+  const radio = (name: string) => within(materialGroup()).getByRole<HTMLInputElement>('radio', { name });
+  /** React-tooltip's fallback delay after a close, D + 25 ms, D computed as react-tooltip computes it */
+  const fallbackDelay = () => {
+    const match = getComputedStyle(document.body).getPropertyValue('--rt-transition-show-delay').match(/^([\d.]+)(m?s)$/);
+    return (match ? Number(match[1]) * (match[2] === 'ms' ? 1 : 1000) : 0) + 25;
+  };
+  const endFade = (tooltip: Element) => {
+    const event = new Event('transitionend', { bubbles: true });
+    Object.defineProperty(event, 'propertyName', { value: 'opacity' });
+    tooltip.dispatchEvent(event);
+  };
+  /** A timer's state change commits as the advance ends */
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  /** The presets' tooltip, by the colours it shows, rendered (shown or closing) */
+  const tooltipWith = (colours: string) =>
+    screen
+      .queryAllByRole('tooltip')
+      .find((tooltip) => [...tooltip.querySelectorAll('[data-material-colour]')].map((line) => line.textContent).join(' ') === colours);
+  const isShown = (tooltip: Element | undefined) => Boolean(tooltip?.className.includes('react-tooltip__show'));
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+
+  /** Limestone's tooltip shown by keyboard focus, then closed, by blur or by Escape: its fade has started */
+  async function showLimestoneThenClose(close: 'blur' | 'Escape') {
     renderPanel();
-    act(() => settings.setBackgroundColor({ r: 20, g: 40, b: 90, a: 0.5 }));
-    expect(isCustomCurrent()).toBe(true);
-    expect(customSwatch()).toBeNull();
-    expect(customPlaceholder()).not.toBeNull();
+    act(() => radio('Limestone').focus());
+    await advance(10);
+    expect(isShown(tooltipWith(PRESET_COLOURS[0]))).toBe(true);
+    if (close === 'blur') act(() => radio('Limestone').blur());
+    else fireEvent.keyDown(radio('Limestone'), { key: 'Escape' });
+    await advance(10);
+    const closing = tooltipWith(PRESET_COLOURS[0])!;
+    expect(closing.className).toContain('react-tooltip__closing');
+    return closing;
+  }
+
+  async function expectDarkStelaShownAndKept() {
+    expect(isShown(tooltipWith(PRESET_COLOURS[1]))).toBe(true);
+    await advance(fallbackDelay() + 10);
+    expect(isShown(tooltipWith(PRESET_COLOURS[1]))).toBe(true);
+  }
+
+  it.each(['blur', 'Escape'] as const)(
+    'keeps Dark Stela’s tooltip when the fade after a %s ends (transitionend) within 10 ms of its open()',
+    async (close) => {
+      const closing = await showLimestoneThenClose(close);
+      act(() => {
+        radio('Dark Stela').focus();
+        endFade(closing);
+      });
+      await advance(10);
+      await expectDarkStelaShownAndKept();
+    }
+  );
+
+  it.each(['blur', 'Escape'] as const)(
+    'keeps Dark Stela’s tooltip when react-tooltip’s fallback timer after a %s runs within 10 ms of its open()',
+    async (close) => {
+      await showLimestoneThenClose(close);
+      await advance(fallbackDelay() - 1);
+      act(() => radio('Dark Stela').focus());
+      await advance(1);
+      await advance(9);
+      await expectDarkStelaShownAndKept();
+    }
+  );
+
+  it('never reopens a tooltip displaced by a settings hint before the fade’s end arrives', async () => {
+    const closing = await showLimestoneThenClose('blur');
+    act(() => {
+      radio('Dark Stela').focus();
+      fireEvent.mouseEnter(within(panel()).getByText('Show Grid:', { selector: 'label' }));
+      endFade(closing);
+    });
+    await advance(10);
+    await advance(fallbackDelay() + 10);
+    expect(tooltipWith(PRESET_COLOURS[1])).toBeUndefined();
+    expect(tooltipWith(PRESET_COLOURS[0])).toBeUndefined();
+  });
+
+  it('never reopens a tooltip closed by Escape before the fade’s end arrives', async () => {
+    const closing = await showLimestoneThenClose('blur');
+    act(() => {
+      radio('Dark Stela').focus();
+      fireEvent.keyDown(radio('Dark Stela'), { key: 'Escape' });
+      endFade(closing);
+    });
+    await advance(10);
+    await advance(fallbackDelay() + 10);
+    expect(tooltipWith(PRESET_COLOURS[1])).toBeUndefined();
+  });
+
+  it('reopens nothing, and throws nothing, once unmounted during the fade', async () => {
+    await showLimestoneThenClose('blur');
+    act(() => radio('Dark Stela').focus());
+    cleanup();
+    await advance(10);
+    await advance(fallbackDelay() + 10);
+    expect(screen.queryAllByRole('tooltip')).toEqual([]);
+  });
+});
+
+describe('the tooltips’ arrow in forced colours (UI-15 S7-CP2 corrections)', () => {
+  // Written out, as the other values here: the arrow's two outer edges in the border's colour
+  const ARROW_CLASSES = ['forced-colors:border-r', 'forced-colors:border-b', 'forced-colors:border-[CanvasText]'];
+  /** The arrow of the tooltip shown with this text */
+  const arrowOf = (text: string) => {
+    const tooltip = screen.getAllByRole('tooltip').find((candidate) => candidate.textContent?.includes(text));
+    return tooltip?.querySelector<HTMLElement>('.react-tooltip-arrow') ?? null;
+  };
+
+  it('gives the presets’ tooltip and the settings hints the same arrow class', async () => {
+    renderPanel();
+    const tile = within(materialGroup()).getByRole('radio', { name: 'Limestone' }).closest('label')!;
+    fireEvent.mouseEnter(tile);
+    await vi.waitFor(() => expect(arrowOf(PRESET_COLOURS[0])).not.toBeNull());
+    const presetArrow = [...arrowOf(PRESET_COLOURS[0])!.classList];
+    fireEvent.mouseLeave(tile);
+
+    fireEvent.mouseEnter(within(panel()).getByText('Show Grid:', { selector: 'label' }));
+    const hint = 'Draws a grid behind the numeral';
+    await vi.waitFor(() => expect(arrowOf(hint)).not.toBeNull());
+    const hintArrow = [...arrowOf(hint)!.classList];
+
+    for (const classes of [presetArrow, hintArrow]) {
+      expect(classes).toContain('react-tooltip-arrow');
+      expect(classes).toEqual(expect.arrayContaining(ARROW_CLASSES));
+    }
+    // Shared: the same classes beyond react-tooltip's own
+    const added = (classes: string[]) => classes.filter((name) => name.startsWith('forced-colors:'));
+    expect(added(presetArrow)).toEqual(ARROW_CLASSES);
+    expect(added(hintArrow)).toEqual(ARROW_CLASSES);
   });
 });

@@ -373,6 +373,8 @@ describe('DisplaySettingsProvider colours', () => {
     expect(stored(SHOW_GRID_KEY)).toBe('true');
   });
 
+  // Migrated in UI-15 S5c from setBackgroundColor and setGlyphColor, removed: the same changes as
+  // materials, each opaque, so each colour is saved with an alpha of 1
   it('applies each change at once, and saves only the latest colour of each, 300 ms after the last change', () => {
     vi.useFakeTimers();
     const writes = watchWrites();
@@ -380,13 +382,13 @@ describe('DisplaySettingsProvider colours', () => {
     const glyphWrites = () => writes(GLYPH_COLOR_KEY);
     const { settings } = renderProbe();
 
-    // As while dragging a picker: many changes in quick succession
+    // As while the arrow keys move through the presets: many changes in quick succession
     for (let r = 1; r <= 5; r++) {
-      act(() => settings().setBackgroundColor({ r, g: 0, b: 0, a: 1 }));
+      act(() => settings().setMaterial({ background: { r, g: 0, b: 0 }, glyph: DEFAULT_GLYPH }));
       expect(settings().backgroundColor).toEqual({ r, g: 0, b: 0, a: 1 });
       act(() => vi.advanceTimersByTime(100));
     }
-    act(() => settings().setGlyphColor({ r: 9, g: 8, b: 7, a: 0.65 }));
+    act(() => settings().setMaterial({ background: { r: 5, g: 0, b: 0 }, glyph: { r: 9, g: 8, b: 7 } }));
 
     // Each change restarts the delay
     act(() => vi.advanceTimersByTime(299));
@@ -396,7 +398,7 @@ describe('DisplaySettingsProvider colours', () => {
     act(() => vi.advanceTimersByTime(1));
     expect(backgroundWrites()).toEqual(['{"r":5,"g":0,"b":0,"a":1}']);
     // The glyph key is removed first, then written last, completing the pair
-    expect(glyphWrites()).toEqual([null, '{"r":9,"g":8,"b":7,"a":0.65}']);
+    expect(glyphWrites()).toEqual([null, '{"r":9,"g":8,"b":7,"a":1}']);
 
     // Nothing more is saved later
     act(() => vi.advanceTimersByTime(1000));
@@ -409,26 +411,25 @@ describe('DisplaySettingsProvider colours', () => {
     const writes = watchWrites();
     const { settings, unmount } = renderProbe();
 
-    act(() => settings().setBackgroundColor({ r: 1, g: 2, b: 3, a: 1 }));
-    act(() => settings().setBackgroundColor({ r: 4, g: 5, b: 6, a: 0.5 }));
-    act(() => settings().setGlyphColor({ r: 7, g: 8, b: 9, a: 0.25 }));
+    act(() => settings().setMaterial({ background: { r: 1, g: 2, b: 3 }, glyph: DEFAULT_GLYPH }));
+    act(() => settings().setMaterial({ background: { r: 4, g: 5, b: 6 }, glyph: { r: 7, g: 8, b: 9 } }));
     act(() => vi.advanceTimersByTime(50));
     unmount();
 
-    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual({ r: 4, g: 5, b: 6, a: 0.5 });
-    expect(storedColor(GLYPH_COLOR_KEY)).toEqual({ r: 7, g: 8, b: 9, a: 0.25 });
+    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual({ r: 4, g: 5, b: 6, a: 1 });
+    expect(storedColor(GLYPH_COLOR_KEY)).toEqual({ r: 7, g: 8, b: 9, a: 1 });
     vi.advanceTimersByTime(1000);
-    expect(writes(BACKGROUND_COLOR_KEY)).toEqual(['{"r":4,"g":5,"b":6,"a":0.5}']);
+    expect(writes(BACKGROUND_COLOR_KEY)).toEqual(['{"r":4,"g":5,"b":6,"a":1}']);
   });
 
   it('saves the latest colour at once when the page is left (pagehide)', () => {
     vi.useFakeTimers();
     const { settings } = renderProbe();
 
-    act(() => settings().setGlyphColor({ r: 1, g: 2, b: 3, a: 0.3 }));
+    act(() => settings().setMaterial({ background: DEFAULT_BACKGROUND, glyph: { r: 1, g: 2, b: 3 } }));
     expect(stored(GLYPH_COLOR_KEY)).toBeNull();
     window.dispatchEvent(new Event('pagehide'));
-    expect(storedColor(GLYPH_COLOR_KEY)).toEqual({ r: 1, g: 2, b: 3, a: 0.3 });
+    expect(storedColor(GLYPH_COLOR_KEY)).toEqual({ r: 1, g: 2, b: 3, a: 1 });
     // With the background, as a pair
     expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual(DEFAULT_BACKGROUND);
   });
@@ -438,7 +439,7 @@ describe('DisplaySettingsProvider colours', () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     const { settings } = renderProbe();
 
-    act(() => settings().setBackgroundColor({ r: 1, g: 2, b: 3, a: 1 }));
+    act(() => settings().setMaterial({ background: { r: 1, g: 2, b: 3 }, glyph: DEFAULT_GLYPH }));
     document.dispatchEvent(new Event('visibilitychange'));
     expect(stored(BACKGROUND_COLOR_KEY)).toBeNull();
 
@@ -450,8 +451,7 @@ describe('DisplaySettingsProvider colours', () => {
 
   it('restores saved colours after the provider mounts again', () => {
     const first = renderProbe();
-    act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 1 }));
-    act(() => first.settings().setGlyphColor({ r: 55, g: 66, b: 77, a: 1 }));
+    act(() => first.settings().setMaterial({ background: { r: 11, g: 22, b: 33 }, glyph: { r: 55, g: 66, b: 77 } }));
     first.unmount();
 
     const second = renderProbe();
@@ -460,28 +460,18 @@ describe('DisplaySettingsProvider colours', () => {
     expect(second.settings().unsupportedMaterialNotice).toBe(false);
   });
 
-  // Until S5c removes the runtime translucent path, a translucent colour still applies for the
-  // visit, and is saved, but a translucent pair is not restored (since UI-15 S5b CP4 no control in
-  // the panel sets one: the context's setters do, here)
-  it('applies and saves a translucent colour for the visit, but replaces the pair with Limestone on the next load', () => {
-    const first = renderProbe();
-    act(() => first.settings().setBackgroundColor({ r: 11, g: 22, b: 33, a: 0.44 }));
-    expect(first.settings().backgroundColor).toEqual({ r: 11, g: 22, b: 33, a: 0.44 });
-    first.unmount();
-    expect(storedColor(BACKGROUND_COLOR_KEY)).toEqual({ r: 11, g: 22, b: 33, a: 0.44 });
-    expect(storedColor(GLYPH_COLOR_KEY)).toEqual(DEFAULT_GLYPH);
-
-    const second = renderProbe();
-    expect(second.settings().backgroundColor).toEqual(LIMESTONE_BACKGROUND);
-    expect(second.settings().glyphColor).toEqual(LIMESTONE_GLYPH);
-    expect(second.settings().unsupportedMaterialNotice).toBe(true);
-  });
+  // Retired in UI-15 S5c: "applies and saves a translucent colour for the visit, but replaces the
+  // pair with Limestone on the next load" drove the runtime translucent path, removed with
+  // setBackgroundColor and setGlyphColor: no colour can be set translucent any more. A translucent
+  // saved pair is still replaced by Limestone on load ("a translucent colour", above), and
+  // setMaterial rejects a translucent colour ("rejects a material with a translucent background")
 
   // Retired in UI-15 S5b CP4: "saves a colour chosen with the colour picker, alpha included, with
   // the other colour" drove the settings panel's colour picker, which CP4 removed. Its parts stay
   // covered: a colour change saved 300 ms later as a pair, alpha included, by "applies each change at
   // once, and saves only the latest colour of each" above; a translucent colour saved for the visit by
-  // "applies and saves a translucent colour for the visit"; and the panel's own controls saving a pair
+  // "applies and saves a translucent colour for the visit" (itself retired in S5c, above); and the
+  // panel's own controls saving a pair
   // by MaterialSelector.test.tsx (a preset) and CustomMaterialDialog.test.tsx (Apply)
 });
 
@@ -701,12 +691,11 @@ describe('DisplaySettingsProvider colour pair', () => {
     expect(writes.all()).toEqual([]);
   });
 
+  // Changed in UI-15 S5c: the cases that changed one colour at a time (setBackgroundColor and
+  // setGlyphColor, removed) are now materials, each changing the whole pair; the latest still wins
   it.each([
-    ['the background, then the glyph colour', (s: DisplaySettingsContextType) => { s.setBackgroundColor(A); s.setGlyphColor(B); }, A, B],
-    ['the glyph colour, then the background', (s: DisplaySettingsContextType) => { s.setGlyphColor(B); s.setBackgroundColor(A); }, A, B],
-    ['the background three times', (s: DisplaySettingsContextType) => { s.setBackgroundColor(B); s.setBackgroundColor(DEFAULT_GLYPH); s.setBackgroundColor(A); }, A, DEFAULT_GLYPH],
-    ['a material, then the background', (s: DisplaySettingsContextType) => { s.setMaterial(DARK_STELA); s.setBackgroundColor(A); }, A, { ...DARK_STELA.glyph, a: 1 }],
-    ['the glyph colour, then a material', (s: DisplaySettingsContextType) => { s.setGlyphColor(B); s.setMaterial(DARK_STELA); }, { ...DARK_STELA.background, a: 1 }, { ...DARK_STELA.glyph, a: 1 }],
+    ['a material, then another', (s: DisplaySettingsContextType) => { s.setMaterial(DARK_STELA); s.setMaterial({ background: A, glyph: B }); }, A, B],
+    ['three materials', (s: DisplaySettingsContextType) => { s.setMaterial({ background: B, glyph: A }); s.setMaterial({ background: A, glyph: DEFAULT_GLYPH }); s.setMaterial(DARK_STELA); }, { ...DARK_STELA.background, a: 1 }, { ...DARK_STELA.glyph, a: 1 }],
   ])('keeps every change made in one event: %s', (_name, changes, background, glyph) => {
     vi.useFakeTimers();
     const writes = watchWrites();
@@ -728,11 +717,11 @@ describe('DisplaySettingsProvider colour pair', () => {
     const writes = watchWrites();
     const { settings, unmount } = renderProbe();
 
-    act(() => settings().setBackgroundColor(A));
+    act(() => settings().setMaterial({ background: A, glyph: DEFAULT_GLYPH }));
     window.dispatchEvent(new Event('pagehide'));
-    act(() => settings().setGlyphColor(B));
+    act(() => settings().setMaterial({ background: A, glyph: B }));
     act(() => vi.advanceTimersByTime(300));
-    act(() => settings().setBackgroundColor(B));
+    act(() => settings().setMaterial({ background: B, glyph: B }));
     unmount();
     expect(writes.all()).toEqual([
       [GLYPH_COLOR_KEY, null],
@@ -1120,15 +1109,15 @@ describe('DisplaySettingsProvider without usable storage', () => {
     vi.spyOn(window, 'localStorage', 'get').mockImplementation(blocked);
     const { settings, unmount } = renderProbe();
 
-    act(() => settings().setGlyphColor({ r: 1, g: 2, b: 3, a: 0.5 }));
+    act(() => settings().setMaterial({ background: DEFAULT_BACKGROUND, glyph: { r: 1, g: 2, b: 3 } }));
     act(() => settings().setShowPlaceTierGuides(true));
     act(() => settings().setShowTierHairlines(true));
-    expect(settings().glyphColor).toEqual({ r: 1, g: 2, b: 3, a: 0.5 });
+    expect(settings().glyphColor).toEqual({ r: 1, g: 2, b: 3, a: 1 });
     expect(settings().showPlaceTierGuides).toBe(true);
     expect(settings().showTierHairlines).toBe(true);
     // The delayed save, a page-lifecycle save and the save on unmount all fail quietly
     act(() => vi.advanceTimersByTime(300));
-    act(() => settings().setGlyphColor({ r: 4, g: 5, b: 6, a: 1 }));
+    act(() => settings().setMaterial({ background: DEFAULT_BACKGROUND, glyph: { r: 4, g: 5, b: 6 } }));
     window.dispatchEvent(new Event('pagehide'));
     expect(() => unmount()).not.toThrow();
   });
@@ -1152,7 +1141,7 @@ describe('DisplaySettingsProvider without usable storage', () => {
     // the glyph key, fails, so neither colour is then written
     cleanup();
     const probe = renderProbe();
-    act(() => probe.settings().setBackgroundColor({ r: 1, g: 2, b: 3, a: 1 }));
+    act(() => probe.settings().setMaterial({ background: { r: 1, g: 2, b: 3 }, glyph: DEFAULT_GLYPH }));
     expect(probe.settings().backgroundColor).toEqual({ r: 1, g: 2, b: 3, a: 1 });
     probe.unmount();
     expect(removeItem).toHaveBeenCalledWith(GLYPH_COLOR_KEY);

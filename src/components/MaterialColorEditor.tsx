@@ -76,6 +76,8 @@ export function RandomColours({ editor, hintTooltip }: { editor: MaterialDraftEd
         aria-describedby={hintId}
         onClick={randomize}
         className={RANDOM_BUTTON_CLASS}
+        // Its hint keeps clear of its focus ring (TOOLTIP_MIDDLEWARES)
+        data-tooltip-clearance=""
         {...hintTooltip.hoverArea('random', RANDOM_HINT)}
         {...hintTooltip.focusTarget('random', RANDOM_HINT)}
       >
@@ -103,8 +105,9 @@ const MaterialColorEditor = ({ editor, hintTooltip, onUnresolvedInputChange }: M
   return (
     <div className="space-y-4">
       {/* The switch's hint: on hovering its label or icon only (labelAreaProps), never the switch
-          itself, and on the switch's keyboard focus, which reaches this wrapper */}
-      <div {...hintTooltip.focusTarget('adjust', ADJUST_HINT)}>
+          itself, and on the switch's keyboard focus, which reaches this wrapper. The hint keeps clear
+          of the switch's focus ring (TOOLTIP_MIDDLEWARES) */}
+      <div data-tooltip-clearance='[role="switch"]' {...hintTooltip.focusTarget('adjust', ADJUST_HINT)}>
         <ToggleSwitch
           label="Adjust to meet contrast"
           value={editor.adjust}

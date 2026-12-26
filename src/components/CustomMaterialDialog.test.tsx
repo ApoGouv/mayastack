@@ -256,44 +256,10 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
     expect(hexValues()).toEqual(['#090B0E', '#E8DFD1']);
   });
 
-  it('opens on translucent runtime colours without an editor, described by why, and Cancel changes nothing', () => {
-    vi.useFakeTimers();
-    try {
-      renderPanel();
-      act(() => settings.setBackgroundColor({ r: 250, g: 248, b: 245, a: 0.5 }));
-      // Let the visit's own deferred save of that colour happen first, so only the dialog is watched
-      act(() => vi.runAllTimers());
-      const translucent = { r: 250, g: 248, b: 245, a: 0.5 };
-      const glyph = settings.glyphColor;
-      const writes = watchWrites();
-
-      expect(() => openDialog()).not.toThrow();
-      expect(dialog().open).toBe(true);
-      expect(queryToggle()).toBeNull();
-      expect(within(dialog()).queryByRole('button', { name: 'Reset' })).toBeNull();
-      // Described by the explanation shown, not by the editor's description
-      const description = document.getElementById(dialog().getAttribute('aria-describedby')!)!;
-      expect(dialog().contains(description)).toBe(true);
-      expect(description.textContent).toBe(
-        'The current colours include transparency, which a custom material cannot have. Choose a preset, then open Custom again to edit it.'
-      );
-
-      fireEvent.click(button('Cancel'));
-      act(() => vi.runAllTimers());
-      expect(dialog().open).toBe(false);
-      expect(queryToggle()).toBeNull();
-      expect(document.activeElement).toBe(customButton());
-      expect(settings.backgroundColor).toEqual(translucent);
-      expect(settings.glyphColor).toEqual(glyph);
-      expect(writes).toEqual([]);
-      // Closed, it is described by the editor's description again
-      expect(document.getElementById(dialog().getAttribute('aria-describedby')!)!.textContent).toBe(
-        'Nothing changes until you apply the material.'
-      );
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  // Retired in UI-15 S5c: "opens on translucent runtime colours without an editor, described by
+  // why, and Cancel changes nothing" drove the dialog's unavailable view, removed with the runtime
+  // translucent path (setBackgroundColor and setGlyphColor): the applied colours are always a
+  // material now, and the draft asserts it (useMaterialDraft)
 
   describe('Reset', () => {
     it('restores both colours of the session’s material together, keeps it open and saves nothing', () => {
@@ -585,8 +551,10 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
   });
 
   describe('Apply calls setMaterial only (CP2 follow-up)', () => {
-    it('applies a changed pair with one setMaterial call, never the separate colour setters', () => {
-      const spies = { setMaterial: vi.fn(), setBackgroundColor: vi.fn(), setGlyphColor: vi.fn() };
+    // Changed in UI-15 S5c: the separate colour setters it also watched (never to be called) were
+    // removed from the context, so setMaterial is the only way to change the colours
+    it('applies a changed pair with one setMaterial call', () => {
+      const spies = { setMaterial: vi.fn() };
       /** The real settings, re-provided with each setter recorded before it runs */
       function RecordingSettings({ children }: { children: ReactNode }) {
         const real = useDisplaySettings();
@@ -596,14 +564,6 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
             setMaterial: (material) => {
               spies.setMaterial(material);
               real.setMaterial(material);
-            },
-            setBackgroundColor: (color) => {
-              spies.setBackgroundColor(color);
-              real.setBackgroundColor(color);
-            },
-            setGlyphColor: (color) => {
-              spies.setGlyphColor(color);
-              real.setGlyphColor(color);
             },
           }),
           [real]
@@ -627,8 +587,6 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(dialog().open).toBe(false);
       expect(spies.setMaterial).toHaveBeenCalledTimes(1);
       expect(spies.setMaterial).toHaveBeenCalledWith({ background: { r: 0, g: 0, b: 0 }, glyph: { r: 255, g: 255, b: 255 } });
-      expect(spies.setBackgroundColor).not.toHaveBeenCalled();
-      expect(spies.setGlyphColor).not.toHaveBeenCalled();
       expect(settings.backgroundColor).toEqual({ r: 0, g: 0, b: 0, a: 1 });
       expect(settings.glyphColor).toEqual({ r: 255, g: 255, b: 255, a: 1 });
     });
@@ -919,15 +877,8 @@ describe('Custom Material dialog (UI-15 S5b, CP1)', () => {
       expect(document.activeElement).toBe(toggle());
     });
 
-    it('leaves focus to the browser without the editor (translucent colours)', () => {
-      renderPanel();
-      act(() => settings.setBackgroundColor({ r: 250, g: 248, b: 245, a: 0.5 }));
-      const focused = document.activeElement;
-      openDialog();
-      expect(queryToggle()).toBeNull();
-      expect(document.querySelector('svg.mep-svg')).toBeNull();
-      expect(document.activeElement).toBe(focused);
-    });
+    // Retired in UI-15 S5c: "leaves focus to the browser without the editor (translucent colours)":
+    // the dialog always has its editor now, the applied colours being always a material
 
     it('shows the draft, never the applied material: hex and range changes to either colour, then Reset', () => {
       savePair(DARK_STELA.background, DARK_STELA.glyph);

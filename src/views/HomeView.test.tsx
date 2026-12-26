@@ -1078,10 +1078,9 @@ describe('HomeView tier guides', () => {
     expect(within(exported).getAllByRole('switch')).toEqual([gridSwitch()]);
     expect(within(guides).getAllByRole('switch')).toEqual([bandsSwitch(), hairlinesSwitch(), annotationsSwitch()]);
 
-    // The hint says they are not exported, and that the annotations are hidden when narrow; it describes the group
-    const hint = within(guides).getByText(
-      'Shown on screen only, not included in exports. Tier annotations are hidden on narrow viewer widths.'
-    );
+    // The hint says they are not exported; it describes the group. Changed deliberately in UI-15's
+    // S7 follow-up: the note that the annotations are hidden when narrow moved to their switch's hint
+    const hint = within(guides).getByText('Shown on screen only, not included in exports.', { exact: true });
     expect(guides.getAttribute('aria-describedby')).toBe(hint.id);
 
     // Off by default, and no longer in the viewer
@@ -1235,12 +1234,14 @@ describe('HomeView tier guides', () => {
     expect(off).not.toMatch(/tier-(guide|band|hairline)|underlay/);
   });
 
+  // Changed in UI-15 S5c: an opaque custom background, applied with setMaterial, in place of a
+  // translucent one, which can no longer be set (setBackgroundColor was removed). Each assertion is
+  // kept: the paper alone is painted with it
   it('paints the chosen background once, on the viewer’s paper, with the guides on or off, and exports the SVG unchanged (UI-13)', () => {
-    // A translucent background: painted once, by the paper alone
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
+    const background = { r: 20, g: 40, b: 90, a: 1 };
     let settings!: DisplaySettingsContextType;
     const { enter, numeralSvg } = renderHomeView((s) => (settings = s));
-    act(() => settings.setBackgroundColor(background));
+    act(() => settings.setMaterial({ background, glyph: settings.glyphColor }));
     enter('8000');
     const image = screen.getByRole('img', { name: /^Mayan numeral for 8000/ });
     const paper = image.parentElement!;
@@ -1280,14 +1281,13 @@ describe('HomeView tier guides', () => {
       card: bands()[0].style.backgroundColor,
     });
 
-    for (const glyph of [{ r: 0, g: 0, b: 0, a: 1 }, { r: 230, g: 180, b: 40, a: 1 }, { r: 230, g: 180, b: 40, a: 0.4 }]) {
-      // Saved as an opaque pair; a translucent glyph colour is then set for the visit, as only
-      // opaque pairs are restored
+    // Changed in UI-15 S5c: the translucent glyph case (alpha 0.4, set with setGlyphColor) is
+    // retired, as no colour can be set translucent any more; the opaque cases are kept
+    for (const glyph of [{ r: 0, g: 0, b: 0, a: 1 }, { r: 230, g: 180, b: 40, a: 1 }]) {
       localStorage.setItem('mayastack:backgroundColor', JSON.stringify(background));
-      localStorage.setItem('mayastack:glyphColor', JSON.stringify({ ...glyph, a: 1 }));
+      localStorage.setItem('mayastack:glyphColor', JSON.stringify(glyph));
       let settings!: DisplaySettingsContextType;
       const { enter } = renderHomeView((s) => (settings = s));
-      if (glyph.a < 1) act(() => settings.setGlyphColor(glyph));
       enter('400');
       expect(settings.glyphColor).toEqual(glyph);
       expect(colours()).toEqual({ line: rgbaToCss(expected.hairline), card: rgbaToCss(expected.card) });
@@ -1691,47 +1691,38 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
     expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual(['rgba(20, 40, 90, 1)', 'rgba(20, 40, 90, 1)']);
   });
 
-  it('gives both gutters a translucent paper’s colour as shown over the canvas, opaque, not the colour as set', () => {
-    fakeSystemScheme();
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
-    const v = renderAnnotated();
-    act(() => v.settings().setBackgroundColor(background));
-    const expected = shown(background, 'light');
-    // The paper keeps the translucent colour, painted over the canvas; the gutters, the result
-    expect(v.paper().style.backgroundColor).toBe(rgbaToCss(background));
-    expect(expected).not.toBe(rgbaToCss(background));
-    expect(expected).toMatch(/, 1\)$/);
-    expect(v.gutters().map((g) => g.style.backgroundColor)).toEqual([expected, expected]);
-  });
+  // Retired in UI-15 S5c: "gives both gutters a translucent paper’s colour as shown over the
+  // canvas, opaque, not the colour as set": no colour can be set translucent any more
+  // (setBackgroundColor was removed). Compositing a translucent colour over the canvas stays
+  // covered by getGuideColors' own tests (src/utils/guideColors.test.ts)
 
-  it('updates both gutters when the paper colour or the theme changes', () => {
+  // Changed in UI-15 S5c: the translucent paper and its theme-dependent result are retired, as
+  // above; the paper colour now changes with setMaterial, and an opaque colour is still checked to
+  // be the same in both themes
+  it('updates both gutters when the paper colour changes, the same in either theme', () => {
     const setDark = fakeSystemScheme();
     const v = renderAnnotated();
     const colours = () => v.gutters().map((g) => g.style.backgroundColor);
     expect(colours()).toEqual(['rgba(250, 248, 245, 1)', 'rgba(250, 248, 245, 1)']);
 
-    const translucent = { r: 200, g: 120, b: 30, a: 0.5 };
-    act(() => v.settings().setBackgroundColor(translucent));
-    expect(colours()).toEqual([shown(translucent, 'light'), shown(translucent, 'light')]);
-
-    // The theme, and so the canvas a translucent paper is shown over
+    act(() => v.settings().setMaterial({ background: { r: 5, g: 6, b: 7 }, glyph: v.settings().glyphColor }));
+    expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
     setDark(true);
     expect(v.settings().resolvedTheme).toBe('dark');
-    expect(colours()).toEqual([shown(translucent, 'dark'), shown(translucent, 'dark')]);
-    expect(shown(translucent, 'dark')).not.toBe(shown(translucent, 'light'));
-
-    // An opaque colour is the same in both themes
-    act(() => v.settings().setBackgroundColor({ r: 5, g: 6, b: 7, a: 1 }));
     expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
     setDark(false);
     expect(colours()).toEqual(['rgba(5, 6, 7, 1)', 'rgba(5, 6, 7, 1)']);
   });
 
+  // Changed in UI-15 S5c: an opaque custom paper, applied with setMaterial, in place of a
+  // translucent one. Its last check, that the export does not contain the gutters' composited
+  // colour, applied to a translucent paper only: an opaque paper's gutters have the background's
+  // own colour, which the SVG's background rectangle rightly has
   it('keeps the gutters’ colour through zooming, and leaves the export unchanged', () => {
     fakeSystemScheme();
-    const background = { r: 20, g: 40, b: 90, a: 0.35 };
+    const background = { r: 20, g: 40, b: 90, a: 1 };
     const v = renderAnnotated();
-    act(() => v.settings().setBackgroundColor(background));
+    act(() => v.settings().setMaterial({ background, glyph: v.settings().glyphColor }));
     const svg = () => v.viewer().querySelector<SVGSVGElement>('svg.mep-svg')!;
     expect(svg().firstElementChild!.getAttribute('fill')).toBe(rgbaToCss(background));
     const exported = exportedMarkup(svg());
@@ -1742,9 +1733,9 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
       // No zooming class, background or otherwise, on the gutters
       for (const gutter of v.gutters()) expect(gutter.className, button).not.toContain('[zooming');
     }
-    // The SVG, the source of the exports, has nothing of the gutters' colour
+    // The SVG, the source of the exports, is unchanged by zooming, and has no annotation gutter
     expect(exportedMarkup(svg())).toBe(exported);
-    expect(exported).not.toContain(expected);
+    expect(exported).not.toMatch(/annotation/);
   });
 
   /** The inks each gutter carries for its labels, power and digit */
@@ -1780,20 +1771,21 @@ describe('HomeView annotation gutters on the paper’s colour (UI-13, slice 3b)'
       const { power, digit } = getAnnotationLabelColors(getGuideColors(paper, VIEWER_BACKDROP.light).background);
       return [css(power), css(digit)];
     };
+    // Changed in UI-15 S5c: each paper applied with setMaterial (setBackgroundColor was removed),
+    // the glyph colour kept; the translucent paper's case at the end is retired, as no colour can be
+    // set translucent any more
+    const setPaper = (background: { r: number; g: number; b: number }) =>
+      act(() => v.settings().setMaterial({ background, glyph: v.settings().glyphColor }));
     // Dark Stela: the dark theme's tokens, kept
-    act(() => v.settings().setBackgroundColor({ r: 0x1d, g: 0x20, b: 0x26, a: 1 }));
+    setPaper({ r: 0x1d, g: 0x20, b: 0x26 });
     for (const gutter of v.gutters()) {
       expect(inks(gutter)).toEqual([css(ANNOTATION_LABEL_INKS.light.power), css(ANNOTATION_LABEL_INKS.light.digit)]);
     }
     // Weathered Limestone: darker than the light theme's tokens, to reach 4.5:1
     const weathered = { r: 0xc7, g: 0xbc, b: 0x9f, a: 1 };
-    act(() => v.settings().setBackgroundColor(weathered));
+    setPaper(weathered);
     expect(expected(weathered)).toEqual(['rgba(82, 76, 62, 1)', 'rgba(93, 74, 0, 1)']);
     for (const gutter of v.gutters()) expect(inks(gutter)).toEqual(expected(weathered));
-    // A translucent paper: the inks for its colour as shown, over the canvas
-    const translucent = { r: 20, g: 40, b: 90, a: 0.35 };
-    act(() => v.settings().setBackgroundColor(translucent));
-    for (const gutter of v.gutters()) expect(inks(gutter)).toEqual(expected(translucent));
   });
 
   it('keeps the inks out of the SVG, so the export is the same with the annotations on or off', () => {

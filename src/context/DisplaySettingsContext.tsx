@@ -26,8 +26,8 @@ const SHOW_PLACE_TIER_GUIDES_KEY = 'mayastack:showPlaceTierGuides';
 const SHOW_TIER_HAIRLINES_KEY = 'mayastack:showTierHairlines';
 const SHOW_TIER_ANNOTATIONS_KEY = 'mayastack:showTierAnnotations';
 
-// Colours change continuously while a picker is dragged, so a colour is saved only once it
-// has stayed the same this long (ms)
+// The material can change several times in quick succession (the preset radios' arrow keys
+// apply each preset), so a pair is saved only once it has stayed the same this long (ms)
 const COLOR_SAVE_DELAY_MS = 300;
 
 // Browser storage may be unavailable: when a browser blocks site data, even reading
@@ -175,9 +175,6 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     readSavedBoolean(SHOW_TIER_ANNOTATIONS_KEY, defaultShowTierAnnotations)
   );
 
-  // The latest colours, updated at the moment each change is made, before React renders it: the
-  // next change, even within the same event, builds its pair from these, never from an older one
-  const latestColors = useRef(colors);
   // The pair waiting to be saved, always complete, and the timer that saves it
   const pendingColors = useRef<ColorPair | null>(null);
   const colorSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -217,7 +214,6 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
   // COLOR_SAVE_DELAY_MS
   const changeColors = useCallback(
     (next: ColorPair) => {
-      latestColors.current = next;
       colorsChanged.current = true;
       setColors(next);
       pendingColors.current = next;
@@ -265,22 +261,9 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     };
   }, [saveColors]);
 
-  // Each colour alone, with the other kept as it is, still applied and saved as a pair. Any
-  // colour is accepted here, translucent ones too, as the settings panel's colour pickers produced
-  // them until UI-15 S5b's CP4 removed them (this runtime path is removed in S5c); a translucent
-  // pair is then rejected when it is read again, on the next load.
-  const setBackgroundColor = useCallback(
-    (color: RgbaColor) => changeColors({ ...latestColors.current, background: color }),
-    [changeColors]
-  );
-
-  const setGlyphColor = useCallback(
-    (color: RgbaColor) => changeColors({ ...latestColors.current, glyph: color }),
-    [changeColors]
-  );
-
   // A material: both colours, opaque, saved with an alpha of 1
-  // (throws a RangeError for an invalid material, before anything changes)
+  // (throws a RangeError for an invalid material, before anything changes). The only way the
+  // colours change (UI-15 S5c): they start from a material and are always opaque
   const setMaterial = useCallback(
     (material: Material) => {
       assertMaterial(material);
@@ -330,9 +313,7 @@ export const DisplaySettingsProvider: React.FC<{ children: React.ReactNode }> = 
     <DisplaySettingsContext.Provider
       value={{
         backgroundColor: colors.background,
-        setBackgroundColor,
         glyphColor: colors.glyph,
-        setGlyphColor,
         setMaterial,
         unsupportedMaterialNotice,
         dismissUnsupportedMaterialNotice,

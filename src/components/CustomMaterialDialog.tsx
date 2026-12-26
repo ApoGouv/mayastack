@@ -54,7 +54,6 @@ import { useMaterialDraft, type DraftStatus, type Role } from '@hooks/useMateria
 import {
   CUSTOM_MIN_CONTRAST,
   formatContrastRatio,
-  isMaterial,
   materialContrast,
   meetsContrast,
   type Material,
@@ -347,7 +346,6 @@ export default function CustomMaterialDialog({ open, onClose }: CustomMaterialDi
   const dialogRef = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   const descriptionId = useId();
-  const unsupportedId = useId();
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
@@ -356,9 +354,8 @@ export default function CustomMaterialDialog({ open, onClose }: CustomMaterialDi
       dialog.showModal();
       // showModal() focuses the first focusable element, which is the passive preview; the first
       // editor control is focused in its place, at once, in the same task. The preview stays a Tab
-      // stop before it. Without the editor (translucent colours), the native choice stands. Moved
-      // by the program, so it opens no hint (CP3c remediation): one shown at once would cover the
-      // preview, and the first Escape would only close it
+      // stop before it. Moved by the program, so it opens no hint (CP3c remediation): one shown at
+      // once would cover the preview, and the first Escape would only close it
       const first = dialog.querySelector('[data-dialog-editor]')?.querySelector<HTMLElement>(FOCUSABLE);
       if (first) focusWithoutHint(first);
     } else if (!open && dialog.open) dialog.close();
@@ -385,17 +382,15 @@ export default function CustomMaterialDialog({ open, onClose }: CustomMaterialDi
     if (pressed && onBackdrop(event)) cancel();
   };
 
-  // Only opaque colours can be edited: the colour pickers in the panel can still set translucent
-  // ones for the visit, which the draft would reject (its assertMaterial throws)
+  // The applied material: always opaque, as the context only takes materials (UI-15 S5c). The
+  // draft asserts it (useMaterialDraft), so anything else is a programming error, never shown
   const applied = { background: backgroundColor, glyph: glyphColor };
-  const editable = isMaterial(applied);
 
   return createPortal(
     <dialog
       ref={dialogRef}
       aria-labelledby={headingId}
-      // Without the editor, the dialog is described by why it is unavailable, not by how to apply
-      aria-describedby={open && !editable ? unsupportedId : descriptionId}
+      aria-describedby={descriptionId}
       onClose={onClose}
       onPointerDown={pressDialog}
       onClick={clickDialog}
@@ -409,22 +404,7 @@ export default function CustomMaterialDialog({ open, onClose }: CustomMaterialDi
           Nothing changes until you apply the material.
         </p>
       </div>
-      {open &&
-        (editable ? (
-          <CustomMaterialSession applied={applied} onCancel={cancel} onApplied={cancel} />
-        ) : (
-          <>
-            <p id={unsupportedId} className="px-4 py-4 text-sm">
-              The current colours include transparency, which a custom material cannot have. Choose a
-              preset, then open Custom again to edit it.
-            </p>
-            <div className="flex justify-end border-t border-line px-4 py-3">
-              <button type="button" onClick={cancel} className={BUTTON_CLASS}>
-                Cancel
-              </button>
-            </div>
-          </>
-        ))}
+      {open && <CustomMaterialSession applied={applied} onCancel={cancel} onApplied={cancel} />}
     </dialog>,
     document.body
   );
