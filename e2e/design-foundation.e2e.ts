@@ -67,6 +67,8 @@ const TOKENS = [
   'line', 'line-strong', 'fg', 'fg-muted', 'fg-subtle', 'fg-disabled',
   'accent', 'accent-hover', 'accent-active', 'on-accent', 'accent-fg', 'accent-subtle',
   'jade', 'danger', 'focus', 'inverse', 'on-inverse', 'toggle-thumb',
+  // Added in UI-15 S7: the switch thumb's off-state indicator dot, the same in both themes
+  'rubine',
 ] as const;
 
 type Token = (typeof TOKENS)[number];
@@ -89,6 +91,8 @@ const NON_TEXT_PAIRS: [Token, Token][] = [
   ['line-strong', 'surface-hover'], ['line-strong', 'surface-active'],
   ['accent-fg', 'surface'], ['accent-fg', 'surface-raised'], ['accent-fg', 'accent-subtle'],
   ['jade', 'surface'], ['toggle-thumb', 'jade'], ['toggle-thumb', 'line-strong'],
+  // Added in UI-15 S7: the thumb's indicator dot against the thumb, off (rubine) and on (accent-fg)
+  ['rubine', 'toggle-thumb'], ['accent-fg', 'toggle-thumb'],
   ['focus', 'canvas'], ['focus', 'surface'], ['focus', 'surface-raised'], ['focus', 'well'],
 ];
 
@@ -201,6 +205,11 @@ test.describe('heading font', () => {
     'h2: Base-20 Representation',
     // Changed deliberately in UI-07: the decorative icon in the base-20 heading inherits its font,
     // but has no text for it to render
+    'svg: ',
+    'path: ',
+    // Changed deliberately in UI-15 S7-CP1: the settings card's heading, in place of the panel's
+    // legend, with a decorative icon (Tune), as the other card headings
+    'h2: Stela Material & Glyph Settings',
     'svg: ',
     'path: ',
   ];
@@ -472,8 +481,10 @@ test.describe('design system on the components', () => {
       // Muted labels on their cards
       for (const text of [
         'Input Type', 'Decimal integer', '10 digits', 'Steps',
-        // Changed in UI-15 S5b CP4: "Background color:" left with the panel's colour pickers
-        'Stela Material & Glyph Settings', 'Exported appearance', 'Show Grid:',
+        // Changed in UI-15 S5b CP4: "Background color:" left with the panel's colour pickers.
+        // Changed in UI-15 S7-CP1: "Stela Material & Glyph Settings" is now the card's heading, in
+        // the heading font and `fg`, no longer a muted legend
+        'Exported appearance', 'Show Grid:',
         'Viewer guides', 'Shown on screen only, not included in exports.',
         'Show Place Tier Guides:', 'Show Dividing Hairlines:',
       ]) {
@@ -525,17 +536,32 @@ test.describe('design system on the components', () => {
       }
       await page.mouse.move(0, 0);
 
-      // The toggle's tracks against the card, and its thumb against each track
+      // The toggle's state cues (changed in UI-15 S7, experiment 3): its track against the card,
+      // its knob against the track where the two overlap, and the knob's indicator dot (rubine
+      // off, accent-fg on) against the knob. The 22 px knob now stands largely outside its 8 px
+      // track, over the card, but its solid fill is about 1:1 against the card in both themes, by
+      // design: the state is told by the track, by the knob's place on it and by its dot, never
+      // by the knob's edge against the card. That ratio is measured and reported, not required
       const toggle = page.getByRole('switch', { name: 'Show Grid:' });
       for (let i = 0; i < 2; i++) {
         await settle(page);
         const t = await toggle.evaluate((el) => {
           let card = 'rgba(0, 0, 0, 0)';
           for (let e: Element | null = el.parentElement; e && card.startsWith('rgba'); e = e.parentElement) card = getComputedStyle(e).backgroundColor;
-          return { state: el.getAttribute('aria-checked'), track: getComputedStyle(el).backgroundColor, thumb: getComputedStyle(el.firstElementChild!).backgroundColor, card };
+          const colour = (selector: string) => getComputedStyle(el.querySelector(selector)!).backgroundColor;
+          return {
+            state: el.getAttribute('aria-checked'), card, track: colour('[data-toggle-track]'),
+            thumb: colour('[data-toggle-thumb]'), dot: colour('[data-toggle-indicator]'),
+          };
         });
-        check(`toggle track (${t.state === 'true' ? 'on' : 'off'})`, t.track, t.card, 3);
-        check(`toggle thumb (${t.state === 'true' ? 'on' : 'off'})`, t.thumb, t.track, 3);
+        const state = t.state === 'true' ? 'on' : 'off';
+        check(`toggle track (${state})`, t.track, t.card, 3);
+        check(`toggle thumb against its track (${state})`, t.thumb, t.track, 3);
+        check(`toggle indicator dot (${state})`, t.dot, t.thumb, 3);
+        test.info().annotations.push({
+          type: 'toggle thumb against the card (reported, not required)',
+          description: `${theme}, ${state}: ${contrast(hex(t.thumb), hex(t.card)).toFixed(2)}:1`,
+        });
         await toggle.click();
       }
 
